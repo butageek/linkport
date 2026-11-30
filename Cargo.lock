@@ -1169,11 +1169,10 @@ dependencies = [
 
 [[package]]
 name = "linkport"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "axum",
- "chrono",
  "clap",
  "dirs 5.0.1",
  "getrandom",
@@ -1183,7 +1182,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "toml 0.8.2",
  "tower-http",
  "tray-icon",
  "ureq",
@@ -1194,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "linkport-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "globset",
@@ -1208,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "linkport-win"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "linkport-core",
  "serde",

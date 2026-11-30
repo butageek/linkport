@@ -135,16 +135,37 @@ export default function RulesPage() {
   }, []);
 
   function moveRule(i: number, dir: -1 | 1) {
+    const j = i + dir;
+    if (!config || j < 0 || j >= config.rules.length) return;
+    setEditing((prev) => {
+      if (!prev || prev.index < 0) return prev;
+      if (prev.index === i) return { ...prev, index: j };
+      if (prev.index === j) return { ...prev, index: i };
+      return prev;
+    });
     mutate((c) => {
-      const j = i + dir;
       if (j < 0 || j >= c.rules.length) return;
       [c.rules[i], c.rules[j]] = [c.rules[j], c.rules[i]];
     });
   }
 
+  function deleteRule(i: number) {
+    setEditing((prev) => {
+      if (!prev || prev.index < 0) return prev;
+      if (prev.index === i) return null;
+      if (prev.index > i) return { ...prev, index: prev.index - 1 };
+      return prev;
+    });
+    mutate((c) => {
+      c.rules.splice(i, 1);
+    });
+  }
+
   function submitDraft(e: React.FormEvent) {
     e.preventDefault();
-    if (!editing) return;
+    if (!editing || !config) return;
+    const target = editing.draft.target;
+    const isBrowserTarget = target !== BLOCK && target !== RESOLVE;
     const clean: Rule = {
       ...editing.draft,
       host_glob: editing.draft.host_glob?.trim() || null,
@@ -152,10 +173,14 @@ export default function RulesPage() {
       url_regex: editing.draft.url_regex?.trim() || null,
       scheme: editing.draft.scheme?.trim() || null,
       name: editing.draft.name.trim(),
+      incognito: isBrowserTarget ? editing.draft.incognito : false,
     };
     mutate((c) => {
-      if (editing.index >= 0) c.rules[editing.index] = clean;
-      else c.rules.push(clean);
+      if (editing.index >= 0 && editing.index < c.rules.length) {
+        c.rules[editing.index] = clean;
+      } else {
+        c.rules.push(clean);
+      }
     });
     setEditing(null);
   }
@@ -270,16 +295,18 @@ export default function RulesPage() {
                   placeholder="https, zoommtg, …"
                 />
               </div>
-              <div className="flex items-center gap-2 pt-6">
-                <Switch
-                  id="rule-incognito"
-                  checked={editing.draft.incognito}
-                  onCheckedChange={(v) => updateDraft({ incognito: v })}
-                />
-                <Label htmlFor="rule-incognito">Private / incognito window</Label>
-              </div>
+              {editing.draft.target !== BLOCK && editing.draft.target !== RESOLVE && (
+                <div className="flex items-center gap-2 pt-6">
+                  <Switch
+                    id="rule-incognito"
+                    checked={editing.draft.incognito}
+                    onCheckedChange={(v) => updateDraft({ incognito: v })}
+                  />
+                  <Label htmlFor="rule-incognito">Private / incognito window</Label>
+                </div>
+              )}
               <div className="flex gap-2 md:col-span-2">
-                <Button type="submit">
+                <Button type="submit" disabled={!config}>
                   {editing.index >= 0 ? "Update rule" : "Add rule"}
                 </Button>
                 <Button type="button" variant="ghost" onClick={() => setEditing(null)}>
@@ -358,11 +385,7 @@ export default function RulesPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() =>
-                            mutate((c) => {
-                              c.rules.splice(i, 1);
-                            })
-                          }
+                          onClick={() => deleteRule(i)}
                           aria-label="Delete"
                         >
                           <Trash2 />

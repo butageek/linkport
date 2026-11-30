@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy } from "lucide-react";
 
 import { api } from "@/lib/api";
 import type { Status, UpdateInfo } from "@/lib/types";
@@ -46,6 +46,8 @@ export default function SettingsPage() {
   const [regDetail, setRegDetail] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [copiedPortal, setCopiedPortal] = useState(false);
+  const mounted = useRef(true);
   // Port edits stay local until blur: saving per keystroke would persist
   // half-typed values. Committed when valid, reverted when not.
   const [portDraft, setPortDraft] = useState<string | null>(null);
@@ -53,13 +55,23 @@ export default function SettingsPage() {
   function load() {
     Promise.all([api.getConfig(), api.status()])
       .then(([c, s]) => {
+        if (!mounted.current) return;
         setConfig(c);
         setStatus(s);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        if (!mounted.current) return;
+        setError(e instanceof Error ? e.message : String(e));
+      });
   }
 
-  useEffect(load, []);
+  useEffect(() => {
+    mounted.current = true;
+    load();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   function commitPort() {
     if (!config || portDraft === null) return;
@@ -113,7 +125,15 @@ export default function SettingsPage() {
     setError(null);
     setUpdateResult({ text: "Starting the installer…", tone: "info" });
     try {
-      await api.installUpdate();
+      const res = await api.installUpdate();
+      if (!res.ok) {
+        setInstalling(false);
+        setUpdateResult({
+          text: res.detail ?? "Could not start the update installer.",
+          tone: "error",
+        });
+        return;
+      }
     } catch (e) {
       setInstalling(false);
       setError(e instanceof Error ? e.message : String(e));
@@ -125,10 +145,12 @@ export default function SettingsPage() {
       tone: "info",
     });
     const deadline = Date.now() + 3 * 60 * 1000;
-    while (Date.now() < deadline) {
+    while (mounted.current && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 3000));
+      if (!mounted.current) return;
       try {
         const ping = await api.ping();
+        if (!mounted.current) return;
         if (ping.version !== was) {
           setUpdateResult({ text: `Updated — Linkport ${ping.version} is running.`, tone: "ok" });
           setInstalling(false);
@@ -136,6 +158,7 @@ export default function SettingsPage() {
           return;
         }
         const s = await api.status();
+        if (!mounted.current) return;
         if (!s.installing) {
           setUpdateResult({
             text: "The installer did not complete — see update.log in the config folder.",
@@ -149,6 +172,7 @@ export default function SettingsPage() {
         /* daemon down (being replaced): keep waiting */
       }
     }
+    if (!mounted.current) return;
     setUpdateResult({
       text: "Still waiting for Linkport to come back — check update.log in the config folder.",
       tone: "error",
@@ -389,11 +413,26 @@ export default function SettingsPage() {
               variant="outline"
               size="icon"
               aria-label="Copy portal URL"
-              onClick={() =>
-                status && navigator.clipboard.writeText(status.portal_url)
-              }
+              disabled={!status}
+              onClick={() => {
+                if (!status) return;
+                navigator.clipboard
+                  .writeText(status.portal_url)
+                  .then(() => {
+                    if (!mounted.current) return;
+                    setCopiedPortal(true);
+                    window.setTimeout(() => {
+                      if (mounted.current) setCopiedPortal(false);
+                    }, 2000);
+                  })
+                  .catch(() => {
+                    if (mounted.current) {
+                      setError("Could not copy to clipboard — copy the URL manually.");
+                    }
+                  });
+              }}
             >
-              <Copy />
+              {copiedPortal ? <Check /> : <Copy />}
             </Button>
           </CardContent>
         </Card>

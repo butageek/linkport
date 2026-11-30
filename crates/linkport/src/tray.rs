@@ -66,17 +66,20 @@ pub struct TrayHandle {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// Spawn the tray thread. Never panics; on failure the daemon simply runs
-/// without a tray icon (the error is printed to stderr).
+/// Spawn the tray thread and wait until its Win32 message queue and thread id
+/// are initialized (so immediate notifications or `stop()` calls cannot race
+/// with startup). Never panics; on failure the daemon runs without a tray icon.
 pub fn spawn(state: AppState) -> TrayHandle {
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let thread = std::thread::Builder::new()
         .name("linkport-tray".into())
         .spawn(move || {
-            if let Err(e) = run(state) {
+            if let Err(e) = run(state, ready_tx) {
                 eprintln!("linkport: tray unavailable: {e:#}");
             }
         })
         .expect("failed to spawn tray thread");
+    let _ = ready_rx.recv();
     TrayHandle { thread }
 }
 
@@ -89,11 +92,29 @@ impl TrayHandle {
     }
 }
 
-fn run(state: AppState) -> anyhow::Result<()> {
+/// Clears `TRAY_THREAD_ID` when the tray thread exits so `post_quit()` /
+/// `post_cmd()` can never target a recycled OS thread ID.
+struct ThreadIdGuard;
+
+impl Drop for ThreadIdGuard {
+    fn drop(&mut self) {
+        TRAY_THREAD_ID.store(0, Ordering::SeqCst);
+    }
+}
+
+fn run(state: AppState, ready: std::sync::mpsc::SyncSender<()>) -> anyhow::Result<()> {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_NOREMOVE,
+    };
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    // Force Win32 to create this thread's message queue BEFORE publishing
+    // `TRAY_THREAD_ID`, otherwise early `PostThreadMessageW` calls fail.
     unsafe {
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         TRAY_THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
     }
+    let _tid_guard = ThreadIdGuard;
 
     // Build the menu. enabled=false items are informational.
     let open = MenuItem::with_id("open", "Open Linkport portal", true, None);
@@ -230,11 +251,10 @@ fn run(state: AppState) -> anyhow::Result<()> {
         }
     });
 
+    // Tray icon, menu, and Win32 message queue are ready — unblock `spawn()`.
+    let _ = ready.try_send(());
+
     // Win32 message pump — required for the tray icon and menu to function.
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, TranslateMessage, MSG,
-    };
-    let mut msg: MSG = unsafe { std::mem::zeroed() };
     loop {
         let r = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
         if r <= 0 {
@@ -297,6 +317,9 @@ fn check_for_updates(state: AppState) {
 /// Re-read the shared update state and re-text the two menu items. Runs on
 /// the tray thread (items are not `Send`), triggered by `CMD_UPDATE_CHECKED`.
 fn refresh_update_items(action: &MenuItem, status: &MenuItem, state: &AppState) {
+    if crate::update::is_installing() {
+        return;
+    }
     let checked = state.snapshot_update();
     let _ = action.set_text(crate::update::tray_action_text(checked.as_ref()));
     let _ = status.set_text(crate::update::tray_status_text(checked.as_ref()));
@@ -311,7 +334,10 @@ fn toggle_autostart(item: &CheckMenuItem) {
     };
     match result {
         Ok(()) => item.set_checked(want),
-        Err(e) => eprintln!("linkport: auto-start toggle failed: {e}"),
+        Err(e) => {
+            eprintln!("linkport: auto-start toggle failed: {e}");
+            item.set_checked(linkport_win::autostart::is_enabled());
+        }
     }
 }
 
@@ -329,7 +355,10 @@ fn toggle_pause(item: &CheckMenuItem, tray: &tray_icon::TrayIcon) {
                 eprintln!("linkport: tooltip update failed: {e}");
             }
         }
-        Err(e) => eprintln!("linkport: pause toggle failed: {e}"),
+        Err(e) => {
+            eprintln!("linkport: pause toggle failed: {e}");
+            item.set_checked(crate::paths::is_paused());
+        }
     }
 }
 
@@ -377,6 +406,7 @@ fn post_quit() {
 
 /// Put UTF-16 text on the clipboard via Win32 (no extra crates).
 fn set_clipboard_text(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -392,16 +422,17 @@ fn set_clipboard_text(text: &str) -> bool {
         let mut ok = false;
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let hglobal = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
-        if hglobal != std::ptr::null_mut() {
+        if !hglobal.is_null() {
             let dst = GlobalLock(hglobal) as *mut u16;
             if !dst.is_null() {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
                 GlobalUnlock(hglobal);
-                if EmptyClipboard() != 0
-                    && SetClipboardData(CF_UNICODETEXT, hglobal) != std::ptr::null_mut()
-                {
+                if EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, hglobal).is_null() {
                     ok = true; // system owns hglobal on success
                 }
+            }
+            if !ok {
+                GlobalFree(hglobal);
             }
         }
         CloseClipboard();

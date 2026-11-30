@@ -10,9 +10,10 @@ use linkport_core::{config, launcher};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// Unauthenticated liveness probe (used by the SPA's token gate).
+/// Unauthenticated liveness probe (used by the SPA's token gate and by
+/// `linkport.exe` to verify a listener on the portal port is actually Linkport).
 pub async fn ping() -> Json<Value> {
-    Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+    Json(json!({ "ok": true, "app": "linkport", "version": env!("CARGO_PKG_VERSION") }))
 }
 
 pub async fn status(State(state): State<AppState>) -> Json<Value> {
@@ -34,8 +35,10 @@ pub async fn status(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-pub async fn get_config() -> Json<config::Config> {
-    Json(paths::load_or_default())
+pub async fn get_config() -> Result<Json<config::Config>, (StatusCode, String)> {
+    paths::load_config()
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 pub async fn put_config(
@@ -101,9 +104,14 @@ pub struct TestBody {
     pub url: String,
 }
 
-pub async fn test_url(Json(body): Json<TestBody>) -> Json<Decision> {
-    let cfg = paths::load_or_default();
-    Json(crate::open::decide(&cfg, &body.url))
+pub async fn test_url(Json(body): Json<TestBody>) -> Result<Json<Decision>, (StatusCode, String)> {
+    let cfg =
+        paths::load_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let url = body.url;
+    let decision = tokio::task::spawn_blocking(move || crate::open::decide(&cfg, &url))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(decision))
 }
 
 #[derive(Deserialize)]
@@ -205,17 +213,21 @@ mod tests {
 
     #[test]
     fn resolve_keeps_valid_default() {
-        let mut cfg = config::Config::default();
-        cfg.browsers = browsers(&["brave", "chrome"]);
-        cfg.default_browser = Some("chrome".into());
+        let cfg = config::Config {
+            browsers: browsers(&["brave", "chrome"]),
+            default_browser: Some("chrome".into()),
+            ..Default::default()
+        };
         assert_eq!(resolve_default(&cfg).as_deref(), Some("chrome"));
     }
 
     #[test]
     fn resolve_ghost_or_missing_default_falls_back_to_first() {
-        let mut cfg = config::Config::default();
-        cfg.browsers = browsers(&["brave", "chrome"]);
-        cfg.default_browser = Some("ghost".into());
+        let mut cfg = config::Config {
+            browsers: browsers(&["brave", "chrome"]),
+            default_browser: Some("ghost".into()),
+            ..Default::default()
+        };
         assert_eq!(resolve_default(&cfg).as_deref(), Some("brave"));
 
         cfg.default_browser = None;

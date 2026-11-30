@@ -74,7 +74,7 @@ $ProgressPreference = 'SilentlyContinue'
 # (C:\Users\hendry.chou) can get an 8.3 short-form TEMP
 # (C:\Users\HENDRY~1.CHO\AppData\Local\Temp), which trips Remove-Item's
 # path handling in Windows PowerShell 5.1.
-$TempRoot = (Resolve-Path $env:TEMP).Path
+$TempRoot = (Resolve-Path -LiteralPath $env:TEMP).Path
 
 # Same for the default install dir: LOCALAPPDATA can be short-formed too,
 # and we don't want 8.3 paths baked into the registry or shortcuts.
@@ -103,7 +103,7 @@ function Invoke-LinkportCli {
     $outLog = Join-Path $TempRoot ("linkport-cli-out-" + [guid]::NewGuid().ToString('N') + '.txt')
     $errLog = Join-Path $TempRoot ("linkport-cli-err-" + [guid]::NewGuid().ToString('N') + '.txt')
     $proc = Start-Process -FilePath $CliPath -ArgumentList $CliArgs `
-        -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+        -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     $text = ''
     foreach ($log in @($outLog, $errLog)) {
         if (Test-Path -LiteralPath $log) { $text += (Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) }
@@ -174,18 +174,57 @@ function Get-GithubLatestAsset {
     if (-not $asset) {
         throw "No linkport-*-win64.zip asset found on the latest release of $OwnerRepo ($($release.tag_name))."
     }
-    return $asset.browser_download_url
+    $checksums = $release.assets |
+        Where-Object { $_.name -eq 'SHA256SUMS.txt' } |
+        Select-Object -First 1
+    return [pscustomobject]@{
+        Url          = $asset.browser_download_url
+        Name         = $asset.name
+        ChecksumsUrl = if ($checksums) { $checksums.browser_download_url } else { '' }
+    }
 }
 
-# Extract a release zip and return the directory that holds linkport.exe
-# (the zip wraps everything in linkport-<version>-win64\).
+function Test-ReleaseChecksum {
+    param([string]$ArchivePath, [string]$AssetName, [string]$ChecksumsUrl)
+    if (-not $ChecksumsUrl) { return }
+    Write-Note "verifying SHA-256 checksum for $AssetName"
+    $headers = @{ 'User-Agent' = 'linkport-installer' }
+    if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "token $env:GITHUB_TOKEN" }
+    $content = (Invoke-WebRequest -Uri $ChecksumsUrl -Headers $headers -UseBasicParsing).Content
+    if ($content -is [byte[]]) {
+        $content = [System.Text.Encoding]::UTF8.GetString($content)
+    }
+    $expected = ''
+    foreach ($line in ($content -split "`r?`n")) {
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+            if ($Matches[2] -eq $AssetName) {
+                $expected = $Matches[1].ToLowerInvariant()
+                break
+            }
+        }
+    }
+    if (-not $expected) {
+        throw "No SHA-256 entry for '$AssetName' found in SHA256SUMS.txt."
+    }
+    $actual = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "SHA-256 mismatch for '$AssetName': expected $expected, got $actual."
+    }
+}
+
+# Extract a release zip and return both the extraction root (for cleanup)
+# and the directory holding linkport.exe (the zip wraps everything in
+# linkport-<version>-win64\).
 function Expand-LinkportArchive {
     param([string]$ArchivePath)
     $tmp = Join-Path $TempRoot ("linkport-install-" + [guid]::NewGuid().ToString('N'))
     Expand-Archive -LiteralPath $ArchivePath -DestinationPath $tmp -Force
-    $exe = Get-ChildItem -Path $tmp -Recurse -Filter 'linkport.exe' | Select-Object -First 1
-    if (-not $exe) { throw 'linkport.exe not found inside the downloaded archive.' }
-    return $exe.DirectoryName
+    $exe = Get-ChildItem -LiteralPath $tmp -Recurse -Filter 'linkport.exe' | Select-Object -First 1
+    if (-not $exe) {
+        try { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        throw 'linkport.exe not found inside the downloaded archive.'
+    }
+    return [pscustomobject]@{ Root = $tmp; BinDir = $exe.DirectoryName }
 }
 
 function Save-ReleaseZip {
@@ -198,126 +237,137 @@ function Save-ReleaseZip {
 
 # ------------------------------------------------------------ source -------
 $tempDirs = @()
-if ($DownloadUrl -ne '') {
-    $archive = Save-ReleaseZip $DownloadUrl
-    $BinDir = Expand-LinkportArchive $archive
-    $tempDirs += $BinDir, $archive
-}
-elseif ($BinDir -ne '') {
-    if (-not (Test-Path -LiteralPath (Join-Path $BinDir 'linkport.exe'))) {
-        throw "linkport.exe not found in -BinDir '$BinDir'."
-    }
-}
-elseif ($PSScriptRoot) {
-    $candidates = @(
-        (Join-Path $PSScriptRoot '..\target\x86_64-pc-windows-gnu\release'),
-        (Join-Path $PSScriptRoot '..\target\release')
-    )
-    $found = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'linkport.exe') } | Select-Object -First 1
-    if ($found) { $BinDir = (Resolve-Path -LiteralPath $found).Path }
-}
-
-if ($BinDir -eq '') {
-    # No local build: fetch the latest release zip from GitHub.
-    $archive = Save-ReleaseZip (Get-GithubLatestAsset $Repo)
-    $BinDir = Expand-LinkportArchive $archive
-    $tempDirs += $BinDir, $archive
-}
-
-$BinDir = (Resolve-Path -LiteralPath $BinDir).Path
-foreach ($name in @('linkport.exe', 'linkport-cli.exe')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $BinDir $name))) {
-        throw "$name not found in '$BinDir'. Pass -BinDir, -DownloadUrl, or build with: cargo build --release --target x86_64-pc-windows-gnu"
-    }
-}
-Write-Step "Using build: $BinDir"
-
-# ----------------------------------------------------------- install -------
-$registered = Test-Path 'HKCU:\Software\Clients\StartMenuInternet\Linkport\Capabilities\URLAssociations'
-$isUpgrade = Test-Path -LiteralPath (Join-Path $InstallDir 'linkport.exe')
-
-if ($isUpgrade) { Write-Step "Upgrading $InstallDir" }
-else { Write-Step "Installing to $InstallDir" }
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-$InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
-$targetExe = Join-Path $InstallDir 'linkport.exe'
-$targetCli = Join-Path $InstallDir 'linkport-cli.exe'
-
-Stop-LinkportDaemon -CliPath $targetCli
-
-Copy-Item -LiteralPath (Join-Path $BinDir 'linkport.exe') -Destination $targetExe -Force
-Copy-Item -LiteralPath (Join-Path $BinDir 'linkport-cli.exe') -Destination $targetCli -Force
-# Future-proofing: if a release ever ships helper DLLs next to the exes,
-# bring them along (the mingw build links everything statically today).
-Get-ChildItem -Path $BinDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Force
-}
-foreach ($doc in @('QUICK-START.txt', 'LICENSE')) {
-    $src = Join-Path $BinDir $doc
-    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $doc) -Force }
-}
-
-# Start Menu shortcut (puts Linkport in the system app list; the daemon
-# recreates it when missing, this just makes it exist before the first start).
-Write-Step 'Creating Start Menu shortcut'
-$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Linkport.lnk'
-$shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $targetExe
-$shortcut.Arguments = 'serve'
-$shortcut.WorkingDirectory = $InstallDir
-$shortcut.IconLocation = "$targetExe,0"
-$shortcut.Description = 'Linkport - rule-based browser router'
-$shortcut.Save()
-
-# User PATH (lets you run `linkport-cli test <url>` from any terminal).
-if (-not $NoPath) {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ($null -eq $userPath) { $userPath = '' }
-    if (-not (($userPath -split ';') | Where-Object { [string]::Equals($_.TrimEnd('\'), $InstallDir, [StringComparison]::OrdinalIgnoreCase) })) {
-        Write-Step "Adding $InstallDir to the user PATH"
-        $newPath = ($userPath.TrimEnd(';'), $InstallDir) -join ';'
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-    }
-}
-
-# ------------------------------------------------------------ register ----
-if (-not $NoRegister -and -not $registered) {
-    Write-Step 'Registering Linkport with Windows (HKCU only, no admin needed)'
-    $r = Invoke-LinkportCli -CliPath $targetCli -CliArgs @('register')
-    if ($r.Output.Trim()) { Write-Note ($r.Output.Trim() -replace "`r?`n", "`n    ") }
-    if ($r.Code -ne 0) { throw "linkport-cli register failed with exit code $($r.Code)." }
-}
-elseif ($registered) {
-    Write-Step 'Pointing the existing registration at this install'
-    Repair-Registration -TargetExe $targetExe
-}
-
-# The sign-in auto-start entry follows the install when it exists (the
-# user's choice is kept, only the path changes); "off" stays off.
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$runValue = $null
-try { $runValue = (Get-ItemProperty -Path $runKey -Name 'Linkport' -ErrorAction SilentlyContinue).Linkport } catch { }
-if ($runValue) {
-    $wanted = "`"$targetExe`" serve"
-    if ($runValue -ne $wanted) {
-        Write-Step 'Pointing the sign-in auto-start entry at this install'
-        Set-ItemProperty -Path $runKey -Name 'Linkport' -Value $wanted
-    }
-}
-
-# Best-effort version confirmation (never fails the install).
-$versionText = ''
 try {
-    $v = Invoke-LinkportCli -CliPath $targetCli -CliArgs @('--version')
-    if ($v.Code -eq 0) { $versionText = $v.Output.Trim() -replace '^\S+\s+', '' }
-} catch { }
+    if ($DownloadUrl -ne '') {
+        $archive = Save-ReleaseZip $DownloadUrl
+        $tempDirs += $archive
+        $expanded = Expand-LinkportArchive $archive
+        $tempDirs += $expanded.Root
+        $BinDir = $expanded.BinDir
+    }
+    elseif ($BinDir -ne '') {
+        if (-not (Test-Path -LiteralPath (Join-Path $BinDir 'linkport.exe'))) {
+            throw "linkport.exe not found in -BinDir '$BinDir'."
+        }
+    }
+    elseif ($PSScriptRoot) {
+        $candidates = @(
+            (Join-Path $PSScriptRoot '..\target\x86_64-pc-windows-gnu\release'),
+            (Join-Path $PSScriptRoot '..\target\release')
+        )
+        $found = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'linkport.exe') } | Select-Object -First 1
+        if ($found) { $BinDir = (Resolve-Path -LiteralPath $found).Path }
+    }
 
-# Cleanup is cosmetic: -ErrorAction alone cannot suppress terminating
-# PSArgumentExceptions in PS 5.1, so guard with try/catch too.
-foreach ($tmp in $tempDirs) {
-    if ($tmp -and (Test-Path -LiteralPath $tmp)) {
-        try { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    if ($BinDir -eq '') {
+        # No local build: fetch the latest release zip from GitHub.
+        $releaseAsset = Get-GithubLatestAsset $Repo
+        $archive = Save-ReleaseZip $releaseAsset.Url
+        $tempDirs += $archive
+        Test-ReleaseChecksum -ArchivePath $archive -AssetName $releaseAsset.Name -ChecksumsUrl $releaseAsset.ChecksumsUrl
+        $expanded = Expand-LinkportArchive $archive
+        $tempDirs += $expanded.Root
+        $BinDir = $expanded.BinDir
+    }
+
+    $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
+    foreach ($name in @('linkport.exe', 'linkport-cli.exe')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $BinDir $name))) {
+            throw "$name not found in '$BinDir'. Pass -BinDir, -DownloadUrl, or build with: cargo build --release --target x86_64-pc-windows-gnu"
+        }
+    }
+    Write-Step "Using build: $BinDir"
+
+    # ----------------------------------------------------------- install -------
+    $registered = Test-Path 'HKCU:\Software\Clients\StartMenuInternet\Linkport\Capabilities\URLAssociations'
+    $isUpgrade = Test-Path -LiteralPath (Join-Path $InstallDir 'linkport.exe')
+
+    if ($isUpgrade) { Write-Step "Upgrading $InstallDir" }
+    else { Write-Step "Installing to $InstallDir" }
+    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
+    $targetExe = Join-Path $InstallDir 'linkport.exe'
+    $targetCli = Join-Path $InstallDir 'linkport-cli.exe'
+
+    Stop-LinkportDaemon -CliPath $targetCli
+
+    Copy-Item -LiteralPath (Join-Path $BinDir 'linkport.exe') -Destination $targetExe -Force
+    Copy-Item -LiteralPath (Join-Path $BinDir 'linkport-cli.exe') -Destination $targetCli -Force
+    # Future-proofing: if a release ever ships helper DLLs next to the exes,
+    # bring them along (the mingw build links everything statically today).
+    Get-ChildItem -LiteralPath $BinDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Force
+    }
+    foreach ($doc in @('QUICK-START.txt', 'LICENSE')) {
+        $src = Join-Path $BinDir $doc
+        if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $doc) -Force }
+    }
+
+    # Start Menu shortcut (puts Linkport in the system app list; the daemon
+    # recreates it when missing, this just makes it exist before the first start).
+    Write-Step 'Creating Start Menu shortcut'
+    $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Linkport.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $targetExe
+    $shortcut.Arguments = 'serve'
+    $shortcut.WorkingDirectory = $InstallDir
+    $shortcut.IconLocation = "$targetExe,0"
+    $shortcut.Description = 'Linkport - rule-based browser router'
+    $shortcut.Save()
+
+    # User PATH (lets you run `linkport-cli test <url>` from any terminal).
+    if (-not $NoPath) {
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($null -eq $userPath) { $userPath = '' }
+        $normalizedInstallDir = $InstallDir.TrimEnd('\')
+        if (-not (($userPath -split ';') | Where-Object { [string]::Equals($_.TrimEnd('\'), $normalizedInstallDir, [StringComparison]::OrdinalIgnoreCase) })) {
+            Write-Step "Adding $InstallDir to the user PATH"
+            $trimmedPath = $userPath.TrimEnd(';')
+            $newPath = if ($trimmedPath) { "$trimmedPath;$InstallDir" } else { $InstallDir }
+            [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+        }
+    }
+
+    # ------------------------------------------------------------ register ----
+    if (-not $NoRegister -and -not $registered) {
+        Write-Step 'Registering Linkport with Windows (HKCU only, no admin needed)'
+        $r = Invoke-LinkportCli -CliPath $targetCli -CliArgs @('register')
+        if ($r.Output.Trim()) { Write-Note ($r.Output.Trim() -replace "`r?`n", "`n    ") }
+        if ($r.Code -ne 0) { throw "linkport-cli register failed with exit code $($r.Code)." }
+    }
+    elseif ($registered) {
+        Write-Step 'Pointing the existing registration at this install'
+        Repair-Registration -TargetExe $targetExe
+    }
+
+    # The sign-in auto-start entry follows the install when it exists (the
+    # user's choice is kept, only the path changes); "off" stays off.
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $runValue = $null
+    try { $runValue = (Get-ItemProperty -Path $runKey -Name 'Linkport' -ErrorAction SilentlyContinue).Linkport } catch { }
+    if ($runValue) {
+        $wanted = "`"$targetExe`" serve"
+        if ($runValue -ne $wanted) {
+            Write-Step 'Pointing the sign-in auto-start entry at this install'
+            Set-ItemProperty -Path $runKey -Name 'Linkport' -Value $wanted
+        }
+    }
+
+    # Best-effort version confirmation (never fails the install).
+    $versionText = ''
+    try {
+        $v = Invoke-LinkportCli -CliPath $targetCli -CliArgs @('--version')
+        if ($v.Code -eq 0) { $versionText = $v.Output.Trim() -replace '^\S+\s+', '' }
+    } catch { }
+}
+finally {
+    # Cleanup is cosmetic: -ErrorAction alone cannot suppress terminating
+    # PSArgumentExceptions in PS 5.1, so guard with try/catch too.
+    foreach ($tmp in $tempDirs) {
+        if ($tmp -and (Test-Path -LiteralPath $tmp)) {
+            try { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        }
     }
 }
 

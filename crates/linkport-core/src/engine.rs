@@ -64,31 +64,64 @@ fn traced(rule: &Rule, matched: bool, reason: String) -> RuleTrace {
     }
 }
 
-pub fn evaluate(cfg: &Config, raw_url: &str) -> Decision {
-    // Scheme-less input ("www.example.com") is normalized like a browser's
-    // address bar: https:// is assumed, so rules match on the host and the
-    // launched URL is a valid one.
+/// Returns true when a scheme-less input looks like `host:port[/...]`
+/// (e.g. `example.com:8080/foo` or `localhost:3000`) rather than a real
+/// non-authority URI scheme such as `mailto:user@example.com` or `about:blank`.
+fn looks_like_host_port(raw: &str) -> bool {
+    let Some((host, rest)) = raw.split_once(':') else {
+        return false;
+    };
+    if host.is_empty()
+        || host.contains(['/', '?', '#', ' ', '\t'])
+        || (!host.contains('.') && !host.eq_ignore_ascii_case("localhost"))
+    {
+        return false;
+    }
+    let port_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if port_end == 0 || port_end > 5 {
+        return false;
+    }
+    let port_ok = rest[..port_end].parse::<u16>().is_ok_and(|p| p > 0);
+    let delim_ok = rest[port_end..]
+        .chars()
+        .next()
+        .is_none_or(|c| matches!(c, '/' | '?' | '#'));
+    port_ok && delim_ok
+}
+
+fn normalize_url(raw_url: &str) -> (String, Option<Url>) {
     let raw_url = raw_url.trim();
-    let has_scheme = raw_url.contains("://");
-    let direct = Url::parse(raw_url).ok();
-    // Candidate parse of the assumed https:// form; never tried for full
-    // URLs, so they can only ever resolve to themselves.
-    let prefixed = if has_scheme {
-        None
-    } else {
-        Url::parse(&format!("https://{raw_url}")).ok()
-    };
-    let parsed = direct.as_ref().or(prefixed.as_ref());
-    // `decision.url` carries the normalized form: input without a ://
-    // scheme that parses keeps the assumed https:// prefix; full URLs and
-    // unparseable input stay as typed.
-    let url = if parsed.is_some() && !has_scheme {
-        format!("https://{raw_url}")
-    } else {
-        raw_url.to_string()
-    };
-    let host = parsed.and_then(|u| u.host_str()).map(|h| h.to_lowercase());
-    let scheme = parsed.map(|u| u.scheme().to_ascii_lowercase());
+    if raw_url.contains("://") {
+        return (raw_url.to_string(), Url::parse(raw_url).ok());
+    }
+    if looks_like_host_port(raw_url) {
+        let prefixed = format!("https://{raw_url}");
+        if let Ok(u) = Url::parse(&prefixed) {
+            return (prefixed, Some(u));
+        }
+    }
+    // Preserve genuine non-authority schemes (`mailto:`, `tel:`, `about:`).
+    if let Ok(u) = Url::parse(raw_url) {
+        return (raw_url.to_string(), Some(u));
+    }
+    // Scheme-less input ("www.example.com") assumes https:// like a browser's
+    // address bar, so rules match on the host and the launched URL is valid.
+    let prefixed = format!("https://{raw_url}");
+    if let Ok(u) = Url::parse(&prefixed) {
+        return (prefixed, Some(u));
+    }
+    (raw_url.to_string(), None)
+}
+
+pub fn evaluate(cfg: &Config, raw_url: &str) -> Decision {
+    let (url, parsed) = normalize_url(raw_url);
+    let host = parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .map(|h| h.to_lowercase());
+    let scheme = parsed.as_ref().map(|u| u.scheme().to_ascii_lowercase());
 
     let mut trace = Vec::new();
     for rule in &cfg.rules {
@@ -96,7 +129,7 @@ pub fn evaluate(cfg: &Config, raw_url: &str) -> Decision {
             trace.push(traced(rule, false, "disabled".to_string()));
             continue;
         }
-        match matches_rule(rule, raw_url, host.as_deref(), scheme.as_deref()) {
+        match matches_rule(rule, &url, host.as_deref(), scheme.as_deref()) {
             MatchResult::Match => {
                 trace.push(traced(rule, true, "matched".to_string()));
                 // `block`/`resolve` are special targets; anything else is a
@@ -157,7 +190,7 @@ pub fn host_pattern_matches(pattern: &str, host: &str) -> bool {
     let pat_lower = pattern.to_lowercase();
     let base = pat_lower.strip_prefix("*.").unwrap_or(&pat_lower);
     if base.chars().any(|c| matches!(c, '*' | '?' | '[')) {
-        glob_matches(pattern, &host) || glob_matches(base, &host)
+        glob_matches(&pat_lower, &host) || glob_matches(base, &host)
     } else {
         host == base || host.ends_with(&format!(".{base}"))
     }
@@ -460,5 +493,44 @@ mod tests {
     fn unknown_default_falls_back_to_no_match() {
         let c = cfg(vec![], Some("ghost"));
         assert_eq!(evaluate(&c, "https://a.b/").outcome, Outcome::NoMatch);
+    }
+
+    #[test]
+    fn non_authority_schemes_are_not_prefixed_with_https() {
+        let mut r = rule("mail", None, "ff");
+        r.scheme = Some("mailto".into());
+        let c = cfg(vec![r], Some("chrome"));
+        let d = evaluate(&c, "mailto:user@example.com");
+        assert_eq!(d.url, "mailto:user@example.com");
+        assert_eq!(d.scheme.as_deref(), Some("mailto"));
+        assert_eq!(d.host, None);
+        assert!(matches!(d.outcome, Outcome::RuleMatched { .. }));
+    }
+
+    #[test]
+    fn scheme_less_host_with_port_assumes_https() {
+        let c = cfg(vec![rule("app", Some("example.com"), "ff")], Some("chrome"));
+        let d = evaluate(&c, "example.com:8080/dashboard");
+        assert_eq!(d.url, "https://example.com:8080/dashboard");
+        assert_eq!(d.host.as_deref(), Some("example.com"));
+        assert_eq!(d.scheme.as_deref(), Some("https"));
+        assert!(matches!(d.outcome, Outcome::RuleMatched { .. }));
+    }
+
+    #[test]
+    fn url_regex_sees_normalized_url() {
+        let mut r = rule("li", None, "ff");
+        r.url_regex = Some(r"^https://www\.linkedin\.com".into());
+        let c = cfg(vec![r], None);
+        assert!(matches!(
+            evaluate(&c, "www.linkedin.com/feed").outcome,
+            Outcome::RuleMatched { .. }
+        ));
+    }
+
+    #[test]
+    fn glob_fallback_is_case_insensitive() {
+        assert!(host_pattern_matches("*.Example-*.com", "sub.example-1.com"));
+        assert!(host_pattern_matches("*.Example-*.com", "example-1.com"));
     }
 }

@@ -12,9 +12,9 @@ const VALUE_NAME: &str = "Linkport";
 /// Register a command to run at user login.
 pub fn enable(command: &str) -> Result<(), String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let key = hkcu
-        .open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)
-        .map_err(|e| format!("open Run key: {e}"))?;
+    let (key, _) = hkcu
+        .create_subkey(RUN_KEY)
+        .map_err(|e| format!("open/create Run key: {e}"))?;
     key.set_value(VALUE_NAME, &command)
         .map_err(|e| format!("write Run value: {e}"))
 }

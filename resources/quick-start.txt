@@ -43,7 +43,7 @@ MANUAL: FROM THIS ZIP
 3. ADD YOUR BROWSERS
    In the portal, open "Browsers":
    - Click "Add" on each browser you want to route to (they are detected
-     automatically), then "Save".
+     automatically and saved immediately).
    Linkport automatically uses your current system default browser as its
    default (the browser for links no rule matches) - change it later on
    "Settings" if you like.

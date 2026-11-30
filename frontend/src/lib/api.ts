@@ -37,7 +37,13 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   ping: () => call<{ ok: boolean; version: string }>("/api/ping"),
-  status: () => call<Status>("/api/status"),
+  status: (tokenOverride?: string) =>
+    call<Status>(
+      "/api/status",
+      tokenOverride !== undefined
+        ? { headers: { Authorization: `Bearer ${tokenOverride}` } }
+        : undefined,
+    ),
   getConfig: () => call<Config>("/api/config"),
   saveConfig: (config: Config) =>
     call<{ ok: boolean; warnings: string[]; config?: Config }>("/api/config", {
@@ -51,7 +57,8 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
   events: (limit = 50) => call<EventItem[]>(`/api/events?limit=${limit}`),
-  clearEvents: () => call<{ ok: boolean }>("/api/events", { method: "DELETE" }),
+  clearEvents: () =>
+    call<{ ok: boolean; detail?: string }>("/api/events", { method: "DELETE" }),
   register: () =>
     call<{ ok: boolean; detail: string }>("/api/register", { method: "POST" }),
   unregister: () =>

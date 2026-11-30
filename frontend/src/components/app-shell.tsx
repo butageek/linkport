@@ -92,6 +92,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 }
 
+function extractTokenInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.includes("token=")) {
+    try {
+      const u = new URL(trimmed);
+      const fromUrl = u.searchParams.get("token");
+      if (fromUrl) return fromUrl.trim();
+    } catch {
+      const m = trimmed.match(/[?&]token=([^&#]+)/);
+      if (m) return decodeURIComponent(m[1]).trim();
+    }
+  }
+  return trimmed;
+}
+
 function TokenGate({ onUnlock }: { onUnlock: () => void }) {
   const [token, setTokenState] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -99,15 +114,25 @@ function TokenGate({ onUnlock }: { onUnlock: () => void }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const candidate = extractTokenInput(token);
+    if (!candidate) return;
     setChecking(true);
     setError(null);
-    setToken(token.trim());
     try {
       await api.ping();
-      await api.status();
+    } catch {
+      setError("Cannot reach the Linkport daemon — make sure Linkport is running.");
+      setChecking(false);
+      return;
+    }
+    try {
+      await api.status(candidate);
+      setToken(candidate);
       onUnlock();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(
+        "Token rejected — paste the portal token or the full URL from Copy portal URL.",
+      );
       setChecking(false);
     }
   }
@@ -125,22 +150,17 @@ function TokenGate({ onUnlock }: { onUnlock: () => void }) {
         <p className="text-sm text-muted-foreground">
           This browser hasn’t been unlocked yet. Easiest: click the Linkport tray
           icon (or right-click → <strong>Open Linkport portal</strong>). You can also
-          right-click → <strong>Copy portal URL</strong> and paste it above, or run{" "}
+          right-click → <strong>Copy portal URL</strong> and paste it below, or run{" "}
           <code className="rounded bg-muted px-1">linkport-cli portal-url</code> in a
           terminal.
         </p>
         <Input
           value={token}
           onChange={(e) => setTokenState(e.target.value)}
-          placeholder="portal token"
+          placeholder="portal URL or token"
           autoFocus
         />
-        {error && (
-          <p className="text-sm text-destructive">
-            Cannot reach the portal — is <code>linkport-cli serve</code> running, and is the
-            token correct?
-          </p>
-        )}
+        {error && <p className="text-sm text-destructive">{error}</p>}
         <Button type="submit" disabled={!token.trim() || checking}>
           {checking ? "Checking…" : "Unlock"}
         </Button>

@@ -210,7 +210,11 @@ function TestCard({ browserNames }: { browserNames: Record<string, string> }) {
                 by that destination.
               </p>
             )}
-            <TraceList trace={decision.trace} />
+            <TraceList
+              trace={decision.trace}
+              outcome={decision.outcome}
+              resolvedUrl={decision.resolved_url}
+            />
           </div>
         )}
       </CardContent>
@@ -219,9 +223,21 @@ function TestCard({ browserNames }: { browserNames: Record<string, string> }) {
 }
 
 /** Dry-run trace: matched rules first, the mismatch trail collapsed. */
-function TraceList({ trace }: { trace: RuleTrace[] }) {
+function TraceList({
+  trace,
+  outcome,
+  resolvedUrl,
+}: {
+  trace: RuleTrace[];
+  outcome: Decision["outcome"];
+  resolvedUrl?: string | null;
+}) {
   const matched = trace.filter((t) => t.matched);
   const unmatched = trace.filter((t) => !t.matched);
+  const resolveDegraded =
+    matched.length > 0 &&
+    !resolvedUrl &&
+    (outcome.type === "default" || outcome.type === "no_match");
   return (
     <div className="rounded-md border">
       {matched.map((t, i) => (
@@ -230,12 +246,16 @@ function TraceList({ trace }: { trace: RuleTrace[] }) {
           className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-xs last:border-b-0"
         >
           <span className="font-medium">{t.name}</span>
-          <span className="text-emerald-600 dark:text-emerald-400">matched</span>
+          <span className="text-emerald-600 dark:text-emerald-400">
+            {resolveDegraded ? "matched (no redirect — fell back)" : "matched"}
+          </span>
         </div>
       ))}
       {matched.length === 0 && (
         <div className="px-3 py-1.5 text-xs text-muted-foreground">
-          No rule matched — routed by the default browser.
+          {outcome.type === "no_match"
+            ? "No rule matched and no default browser is configured."
+            : "No rule matched — routed by the default browser."}
         </div>
       )}
       {unmatched.length > 0 && (
@@ -268,9 +288,17 @@ function RecentEvents({
   browserNames: Record<string, string>;
   onRefresh: () => void;
 }) {
+  const [clearError, setClearError] = useState<string | null>(null);
+
   async function clear() {
+    setClearError(null);
     try {
-      await api.clearEvents();
+      const res = await api.clearEvents();
+      if (!res.ok) {
+        setClearError(res.detail ?? "Could not clear history.");
+      }
+    } catch (e) {
+      setClearError(e instanceof Error ? e.message : String(e));
     } finally {
       onRefresh();
     }
@@ -299,6 +327,7 @@ function RecentEvents({
         </div>
       </CardHeader>
       <CardContent>
+        {clearError && <p className="mb-3 text-sm text-destructive">{clearError}</p>}
         {events.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No links yet. Once Linkport is your default browser, every opened link shows

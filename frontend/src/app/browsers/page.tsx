@@ -49,6 +49,17 @@ function slug(name: string): string {
     .replace(/(^-|-$)/g, "");
 }
 
+const RESERVED_IDS = new Set(["block", "resolve"]);
+
+function uniqueSlug(name: string, existing: Record<string, Browser>): string {
+  const base = slug(name) || "browser";
+  const safeBase = RESERVED_IDS.has(base) ? `${base}-browser` : base;
+  if (!(safeBase in existing)) return safeBase;
+  let n = 2;
+  while (`${safeBase}-${n}` in existing) n += 1;
+  return `${safeBase}-${n}`;
+}
+
 export default function BrowsersPage() {
   const { config, setConfig, error, setError, warnings, mutate, justSaved } =
     useConfigEditor();
@@ -71,7 +82,22 @@ export default function BrowsersPage() {
     e.preventDefault();
     if (!draft || !config) return;
     const id = draft.id.trim() || slug(draft.browser.display_name);
-    if (!id) return;
+    if (!id) {
+      setError("Enter a browser id (or an ASCII display name to generate one).");
+      return;
+    }
+    if (RESERVED_IDS.has(id)) {
+      setError(`"${id}" is reserved by rule targets — choose a different browser id.`);
+      return;
+    }
+    if (draft.originalId !== id && id in config.browsers) {
+      setError(`A browser with id "${id}" already exists — choose a different id.`);
+      return;
+    }
+    const cleanArgs = draft.browser.args.map((a) => a.trim()).filter((a) => a.length > 0);
+    const cleanIncog = draft.browser.incognito_args
+      ?.map((a) => a.trim())
+      .filter((a) => a.length > 0);
     mutate((c) => {
       if (draft.originalId && draft.originalId !== id) {
         delete c.browsers[draft.originalId];
@@ -82,16 +108,18 @@ export default function BrowsersPage() {
       }
       c.browsers[id] = {
         ...draft.browser,
-        args: draft.browser.args.filter((a) => a.length > 0),
-        incognito_args: draft.browser.incognito_args?.filter((a) => a.length > 0) ?? null,
+        display_name: draft.browser.display_name.trim(),
+        exe: draft.browser.exe.trim(),
+        args: cleanArgs,
+        incognito_args: cleanIncog && cleanIncog.length > 0 ? cleanIncog : null,
       };
     });
     setDraft(null);
   }
 
   function addDiscovered(name: string, exe: string, args: string[]) {
-    const id = slug(name);
     mutate((c) => {
+      const id = uniqueSlug(name, c.browsers);
       c.browsers[id] = { display_name: name, exe, args };
     });
   }
@@ -289,7 +317,7 @@ export default function BrowsersPage() {
             <div className="flex flex-col gap-2">
               {discovered.map((d) => (
                 <div
-                  key={d.name}
+                  key={`${d.name}\0${d.command}`}
                   className="flex items-center justify-between gap-4 rounded-md border px-3 py-2"
                 >
                   <div className="min-w-0">

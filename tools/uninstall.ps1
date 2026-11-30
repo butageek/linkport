@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 # Canonicalize to long paths: profiles with dots in the username get 8.3
 # short-form env dirs (C:\Users\HENDRY~1.CHO\...), which trip Remove-Item
 # in Windows PowerShell 5.1.
-$TempRoot = (Resolve-Path $env:TEMP).Path
+$TempRoot = (Resolve-Path -LiteralPath $env:TEMP).Path
 if ($InstallDir -eq '') {
     $InstallDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Linkport'
 }
@@ -53,7 +53,7 @@ function Invoke-LinkportCli {
     $outLog = Join-Path $TempRoot ("linkport-cli-out-" + [guid]::NewGuid().ToString('N') + '.txt')
     $errLog = Join-Path $TempRoot ("linkport-cli-err-" + [guid]::NewGuid().ToString('N') + '.txt')
     $proc = Start-Process -FilePath $CliPath -ArgumentList $CliArgs `
-        -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+        -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     $text = ''
     foreach ($log in @($outLog, $errLog)) {
         if (Test-Path -LiteralPath $log) { $text += (Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) }
@@ -89,13 +89,25 @@ $targetCli = Join-Path $InstallDir 'linkport-cli.exe'
 Stop-LinkportDaemon -CliPath $targetCli
 
 # ------------------------------------------------------ unregister --------
+Write-Step 'Removing the browser registration'
 if (Test-Path -LiteralPath $targetCli) {
-    Write-Step 'Removing the browser registration'
     $r = Invoke-LinkportCli -CliPath $targetCli -CliArgs @('unregister')
     if ($r.Code -ne 0) { Write-Warning "linkport-cli unregister exited with code $($r.Code); continuing." }
 }
 else {
-    Write-Warning 'linkport-cli.exe not found; skipping registry cleanup (keys stay in HKCU).'
+    Write-Note 'linkport-cli.exe not found; removing HKCU registration keys directly'
+    foreach ($regPath in @(
+        'HKCU:\Software\Clients\StartMenuInternet\Linkport',
+        'HKCU:\Software\Classes\Linkport.URL'
+    )) {
+        if (Test-Path -Path $regPath) {
+            try { Remove-Item -Path $regPath -Recurse -Force -ErrorAction SilentlyContinue } catch { Write-Warning "could not remove ${regPath}: $_" }
+        }
+    }
+    try {
+        Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name 'Linkport' -ErrorAction SilentlyContinue
+    }
+    catch { }
 }
 
 # --------------------------------------------------------- auto-start -----

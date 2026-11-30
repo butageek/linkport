@@ -11,16 +11,27 @@
 //! timeout, non-web scheme), returns `None` and the caller routes the
 //! clicked link itself.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::time::Duration;
-use url::Url;
+use url::{Host, Url};
 
 const MAX_HOPS: usize = 5;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Follow redirects starting at `start`. Returns the final URL when at
-/// least one redirect happened, `None` on error, no redirect, or non-web
-/// schemes (best effort: routing falls back to the original URL).
+/// least one redirect happened, `None` on error, no redirect, non-web
+/// schemes, or disallowed private/loopback targets (best effort: routing
+/// falls back to the original URL).
 pub fn resolve(start: &str) -> Option<String> {
+    resolve_with_policy(start, false)
+}
+
+fn resolve_with_policy(start: &str, allow_private: bool) -> Option<String> {
+    let start_url = Url::parse(start).ok()?;
+    if !is_allowed_url(&start_url, allow_private) {
+        return None;
+    }
+
     // Browser-like headers: click trackers commonly 406 non-browser
     // clients, and this fetch must look like the click it stands in for.
     let agent = ureq::AgentBuilder::new()
@@ -32,34 +43,90 @@ pub fn resolve(start: &str) -> Option<String> {
         )
         .build();
 
-    let mut current = start.to_string();
+    let mut current = start_url;
     let mut hopped = false;
     for _ in 0..MAX_HOPS {
         // A hop without a Location means the chain ended (terminal status
         // or error) — keep the best URL we have, don't abort the resolution.
-        let Some(location) = hop(&agent, &current) else {
+        let Some(location) = hop(&agent, current.as_str()) else {
             break;
         };
-        let next = join_location(&current, &location);
+        let Ok(next) = current.join(&location) else {
+            break;
+        };
+        // Never adopt a redirect to a non-HTTP(S) scheme (e.g. file://,
+        // javascript:) or a private/loopback network target (SSRF).
+        if !is_allowed_url(&next, allow_private) {
+            break;
+        }
         if next == current {
             break;
         }
         current = next;
         hopped = true;
     }
-    hopped.then_some(current)
+    hopped.then(|| current.to_string())
 }
 
-/// Resolve a `Location` header value — often relative — against the URL it
-/// came from; unparseable bases fall back to the raw header value.
-fn join_location(current: &str, location: &str) -> String {
-    match Url::parse(current)
-        .ok()
-        .and_then(|base| base.join(location).ok())
-    {
-        Some(joined) => joined.to_string(),
-        None => location.to_string(),
+fn is_allowed_url(url: &Url, allow_private: bool) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
     }
+    if allow_private {
+        return url.host().is_some();
+    }
+    match url.host() {
+        Some(Host::Ipv4(ip)) => !is_private_ipv4(ip),
+        Some(Host::Ipv6(ip)) => !is_private_ipv6(ip),
+        Some(Host::Domain(domain)) => {
+            let d = domain.trim_end_matches('.').to_ascii_lowercase();
+            if d.is_empty() || d == "localhost" || d.ends_with(".localhost") {
+                return false;
+            }
+            let port = url.port_or_known_default().unwrap_or(80);
+            let Ok(addrs) = (domain, port).to_socket_addrs() else {
+                return false;
+            };
+            let mut saw_any = false;
+            for addr in addrs {
+                saw_any = true;
+                if is_private_ip(addr.ip()) {
+                    return false;
+                }
+            }
+            saw_any
+        }
+        None => false,
+    }
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_ipv4(v4),
+        IpAddr::V6(v6) => is_private_ipv6(v6),
+    }
+}
+
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64; // 100.64.0.0/10
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || is_cgnat
+}
+
+fn is_private_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_private_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    let is_unique_local = (seg0 & 0xfe00) == 0xfc00; // fc00::/7
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80; // fe80::/10
+    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_unique_local || is_link_local
 }
 
 /// One redirect hop: the `Location` of a 3xx response, if any.
@@ -100,17 +167,55 @@ mod tests {
         });
 
         let base = format!("http://{addr}");
-        let resolved = resolve(&format!("{base}/start"));
+        let resolved = resolve_with_policy(&format!("{base}/start"), true);
         assert_eq!(
             resolved.as_deref(),
             Some(format!("{base}/final?x=1").as_str())
         );
 
         // No redirect -> None (the caller routes the original URL).
-        let direct = resolve(&format!("{base}/already-final"));
+        let direct = resolve_with_policy(&format!("{base}/already-final"), true);
         assert_eq!(direct, None);
+
+        // Public resolve() blocks loopback/private targets (SSRF guard).
+        assert_eq!(resolve(&format!("{base}/start")), None);
 
         // The server thread parks on accept() when done; it dies with the
         // test process, so intentionally leak it (no join).
+    }
+
+    #[test]
+    fn rejects_non_web_schemes_and_private_targets() {
+        for bad in [
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "http://127.0.0.1:14200/api/ping",
+            "http://[::1]:14200/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/",
+            "http://192.168.1.1/",
+            "http://100.64.0.1/",
+            "http://localhost:14200/",
+            "http://sub.localhost/",
+        ] {
+            let u = Url::parse(bad).unwrap();
+            assert!(!is_allowed_url(&u, false), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn refuses_redirect_to_file_scheme() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 302 Found\r\nLocation: file:///C:/evil.exe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let base = format!("http://{addr}");
+        assert_eq!(resolve_with_policy(&format!("{base}/x"), true), None);
     }
 }

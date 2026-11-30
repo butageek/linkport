@@ -7,6 +7,6 @@ mod imp;
 mod stub;
 
 #[cfg(windows)]
-pub use imp::ensure_start_menu_shortcut;
+pub use imp::{ensure_start_menu_shortcut, refresh_start_menu_shortcut};
 #[cfg(not(windows))]
-pub use stub::ensure_start_menu_shortcut;
+pub use stub::{ensure_start_menu_shortcut, refresh_start_menu_shortcut};

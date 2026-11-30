@@ -89,7 +89,10 @@ pub fn serve(port_override: Option<u16>, open_browser: bool) -> Result<()> {
             .with_state(state.clone())
             .route_layer(middleware::from_fn_with_state(state.clone(), auth));
 
-        let app = public.merge(protected).fallback(static_handler);
+        let app = public
+            .merge(protected)
+            .fallback(static_handler)
+            .layer(middleware::from_fn(check_host));
         // Dev only: let the Vite dev server (localhost:3000) call the API
         // (`cargo run -- serve` is a debug build). The production SPA is
         // same-origin, so release builds ship no CORS layer at all.
@@ -157,11 +160,17 @@ pub fn serve(port_override: Option<u16>, open_browser: bool) -> Result<()> {
         }
 
         // Keep a Start Menu entry so the daemon can be restarted from Start
-        // after a tray Quit (created once; cheap existence check otherwise).
+        // after a tray Quit (recreated if missing, or refreshed when self-heal
+        // detects the install moved).
         #[cfg(windows)]
         if let Some(main_exe) = crate::main_binary_path() {
-            heal_windows_registration();
-            if let Err(e) = linkport_win::shortcut::ensure_start_menu_shortcut(&main_exe) {
+            let moved = heal_windows_registration();
+            let shortcut_res = if moved {
+                linkport_win::shortcut::refresh_start_menu_shortcut(&main_exe)
+            } else {
+                linkport_win::shortcut::ensure_start_menu_shortcut(&main_exe)
+            };
+            if let Err(e) = shortcut_res {
                 eprintln!("linkport: start menu shortcut: {e}");
             }
         }
@@ -182,6 +191,29 @@ pub fn serve(port_override: Option<u16>, open_browser: bool) -> Result<()> {
 /// The tokenized portal URL (opens straight into the dashboard, no gate).
 pub fn portal_url_string(state: &AppState) -> String {
     format!("http://127.0.0.1:{}/?token={}", state.port, state.token)
+}
+
+/// Probe `127.0.0.1:{port}/api/ping` to confirm the listener is actually a
+/// Linkport daemon (and not an unrelated local service that we must never
+/// send our bearer token to).
+pub fn is_linkport_daemon(port: u16) -> bool {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_millis(500))
+        .build();
+    let Ok(resp) = agent
+        .get(&format!("http://127.0.0.1:{port}/api/ping"))
+        .call()
+    else {
+        return false;
+    };
+    let Ok(body) = resp.into_string() else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return false;
+    };
+    val.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        && val.get("app").and_then(|v| v.as_str()) == Some("linkport")
 }
 
 /// Outcome of [`request_quit`].
@@ -254,7 +286,8 @@ fn request_quit_at(addr: SocketAddr, token_path: &std::path::Path) -> Result<Qui
 /// - Login auto-start: repair only a stale Run value (one whose exe is
 ///   gone); "disabled" has no value and stays off.
 #[cfg(windows)]
-pub fn heal_windows_registration() {
+pub fn heal_windows_registration() -> bool {
+    let mut repaired = false;
     let handler = crate::default_handler_command();
     if linkport_win::is_registered() {
         let current_exe = linkport_core::launcher::parse_command_template(&handler).0;
@@ -266,19 +299,26 @@ pub fn heal_windows_registration() {
             .unwrap_or(true);
         if stale {
             match linkport_win::repair_handler(&handler) {
-                Ok(()) => println!(
-                    "linkport: registered handler pointed at a different install — \
-                     updated to {handler}"
-                ),
+                Ok(()) => {
+                    repaired = true;
+                    println!(
+                        "linkport: registered handler pointed at a different install — \
+                         updated to {handler}"
+                    );
+                }
                 Err(e) => eprintln!("linkport: {e} — re-register via the portal's Settings"),
             }
         }
     }
     match linkport_win::autostart::repair_stale(&crate::autostart_command()) {
-        Ok(true) => println!("linkport: repaired stale login auto-start entry"),
+        Ok(true) => {
+            repaired = true;
+            println!("linkport: repaired stale login auto-start entry");
+        }
         Ok(false) => {}
         Err(e) => eprintln!("linkport: auto-start repair: {e}"),
     }
+    repaired
 }
 
 /// Case-insensitive Windows path comparison, slash-style agnostic.
@@ -349,28 +389,42 @@ fn portal_browser() -> Option<linkport_core::Browser> {
     })
 }
 
+/// Validate that the HTTP `Host` header is a localhost literal (DNS-rebinding
+/// protection), handling IPv4, `localhost` (case-insensitively), and IPv6
+/// `[::1]` with or without a port.
+fn is_local_host_header(raw: &str) -> bool {
+    let host = if let Some(rest) = raw.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((addr, tail)) if tail.is_empty() || tail.starts_with(':') => addr,
+            _ => return false,
+        }
+    } else {
+        raw.rsplit_once(':').map(|(h, _)| h).unwrap_or(raw)
+    };
+    host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost")
+}
+
+/// DNS-rebinding middleware applied to every route (API + static assets).
+async fn check_host(req: Request, next: Next) -> Result<Response, StatusCode> {
+    let host_ok = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(is_local_host_header);
+    if !host_ok {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(next.run(req).await)
+}
+
 /// Auth middleware for `/api/*` routes.
 ///
-/// - Rejects requests whose Host header is not localhost (DNS rebinding).
-/// - Requires the bearer token in the `Authorization` header or `?token=`.
+/// Requires the bearer token in the `Authorization` header or `?token=`.
 async fn auth(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let host_ok = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .map(|h| {
-            let host = h.rsplit_once(':').map(|(h, _)| h).unwrap_or(h);
-            host == "127.0.0.1" || host == "localhost" || host == "[::1]"
-        })
-        .unwrap_or(false);
-    if !host_ok {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
     let provided = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -529,5 +583,29 @@ mod tests {
             "{request}"
         );
         let _ = std::fs::remove_file(&token);
+    }
+
+    #[test]
+    fn host_header_validation_handles_ipv4_ipv6_and_case() {
+        for good in [
+            "127.0.0.1",
+            "127.0.0.1:14200",
+            "localhost",
+            "LOCALHOST:14200",
+            "[::1]",
+            "[::1]:14200",
+        ] {
+            assert!(is_local_host_header(good), "expected ok: {good}");
+        }
+        for bad in [
+            "evil.com",
+            "evil.com:14200",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com",
+            "[::1]evil",
+            "",
+        ] {
+            assert!(!is_local_host_header(bad), "expected reject: {bad}");
+        }
     }
 }

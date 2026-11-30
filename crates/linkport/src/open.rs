@@ -10,7 +10,20 @@ use linkport_core::{config, launcher};
 /// Route a URL and open it. Always records an event (best-effort), including
 /// an `error` field when routing or launching failed.
 pub fn open_url(url: &str) -> Result<()> {
-    let cfg = paths::load_or_default();
+    let cfg = match paths::load_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            let msg = format!("failed to load {}: {e}", paths::config_path().display());
+            let _ = event::append(
+                &paths::events_path(),
+                &event::Event {
+                    error: Some(msg.clone()),
+                    ..event::Event::new(url, None, Outcome::NoMatch)
+                },
+            );
+            anyhow::bail!("{msg}");
+        }
+    };
 
     // (outcome, host, opened, origin_url, result): `opened` is what was
     // launched and what the event log records; `origin_url` is the clicked
@@ -95,7 +108,7 @@ pub fn open_url(url: &str) -> Result<()> {
 pub fn decide(cfg: &config::Config, url: &str) -> Decision {
     let mut decision = engine::evaluate(cfg, url);
     if should_resolve_redirects(cfg, &decision) {
-        match crate::redirect::resolve(url) {
+        match crate::redirect::resolve(&decision.url) {
             Some(final_url) => {
                 let mut redirected = engine::evaluate(cfg, &final_url);
                 // A chain that lands on another wrapper (or loops back)
@@ -104,7 +117,7 @@ pub fn decide(cfg: &config::Config, url: &str) -> Decision {
                 if matches!(redirected.outcome, Outcome::Resolve { .. }) {
                     redirected.outcome = engine::default_outcome(cfg);
                 }
-                redirected.url = url.to_string();
+                redirected.url = decision.url;
                 redirected.resolved_url = Some(final_url);
                 decision = redirected;
             }

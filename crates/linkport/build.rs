@@ -17,6 +17,10 @@ fn main() {
         );
     }
     println!("cargo:rerun-if-changed=build.rs");
+    // Watch the embedded frontend export directory so rebuilding only the
+    // portal forces Cargo to re-embed updated/hashed static chunks.
+    println!("cargo:rerun-if-changed={}", dir.display());
+    watch_dir(&dir);
 
     // Icon resource for the Windows binaries. windres comes with mingw-w64.
     if std::env::var("TARGET")
@@ -29,6 +33,19 @@ fn main() {
         res.set_icon_with_id(&icon.display().to_string(), "1");
         if let Err(e) = res.compile() {
             panic!("failed to embed icon (is mingw-w64 windres installed?): {e}");
+        }
+    }
+}
+
+fn watch_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            println!("cargo:rerun-if-changed={}", p.display());
+            watch_dir(&p);
         }
     }
 }

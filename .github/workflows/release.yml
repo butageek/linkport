@@ -39,8 +39,20 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Verify tag matches Cargo.toml and frontend/package.json versions
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CARGO_VER="$(grep -m1 '^version' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          PKG_VER="$(node -p "require('./frontend/package.json').version")"
+          if [ "$TAG_VER" != "$CARGO_VER" ] || [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Version mismatch: tag=$GITHUB_REF_NAME Cargo.toml=$CARGO_VER package.json=$PKG_VER" >&2
+            exit 1
+          fi
+
       - name: Build release zip (frontend + exes + QUICK-START + LICENSE)
-        run: ./scripts/package.sh
+        run: |
+          ./scripts/package.sh
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt)
 
       - name: Compose release notes from commits since the previous tag
         run: |
@@ -69,7 +81,7 @@ jobs:
             NOTES_ARGS+=(--generate-notes)
           fi
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" dist/*.zip --clobber
+            gh release upload "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS.txt --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" dist/*.zip "${NOTES_ARGS[@]}"
+            gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS.txt "${NOTES_ARGS[@]}"
           fi

@@ -57,8 +57,29 @@ pub fn set_paused(paused: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Load `config.toml`, returning `Config::default()` only when the file does
+/// not exist yet. Parse errors and other I/O errors are propagated so callers
+/// never silently overwrite a broken config with empty defaults.
+pub fn load_config() -> Result<Config, config::LoadError> {
+    match config::load(&config_path()) {
+        Ok(cfg) => Ok(cfg),
+        Err(config::LoadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Config::default())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Best-effort config load for non-mutating paths (e.g. discovering the
+/// configured portal port on startup). Logs parse errors to stderr.
 pub fn load_or_default() -> Config {
-    config::load(&config_path()).unwrap_or_default()
+    match load_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("linkport: failed to load {}: {e}", config_path().display());
+            Config::default()
+        }
+    }
 }
 
 /// Load the portal token, creating one on first use (24 random bytes, hex).
@@ -77,7 +98,23 @@ pub fn ensure_token() -> Result<String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut f = std::fs::File::create(&path)?;
+    let mut f = create_private_file(&path)?;
     f.write_all(token.as_bytes())?;
     Ok(token)
+}
+
+#[cfg(unix)]
+fn create_private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::create(path)
 }

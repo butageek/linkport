@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
 import type { Config } from "@/lib/types";
@@ -17,6 +17,7 @@ export function useConfigEditor() {
   // Flips true for a couple of seconds after a successful autosave so pages
   // can show an obvious "Saved" confirmation.
   const [justSaved, setJustSaved] = useState(false);
+  const savedTimer = useRef<number | null>(null);
 
   // Latest config incl. not-yet-persisted mutations (setConfig alone lags
   // one render, which loses rapid consecutive mutations).
@@ -25,14 +26,28 @@ export function useConfigEditor() {
   // response must not clobber a newer mutation.
   const seq = useRef(0);
 
+  useEffect(() => {
+    return () => {
+      if (savedTimer.current !== null) {
+        window.clearTimeout(savedTimer.current);
+      }
+    };
+  }, []);
+
   function updateConfig(c: Config | null) {
     configRef.current = c;
     setConfig(c);
   }
 
   function flashSaved() {
+    if (savedTimer.current !== null) {
+      window.clearTimeout(savedTimer.current);
+    }
     setJustSaved(true);
-    window.setTimeout(() => setJustSaved(false), 2000);
+    savedTimer.current = window.setTimeout(() => {
+      savedTimer.current = null;
+      setJustSaved(false);
+    }, 2000);
   }
 
   async function mutate(fn: (c: Config) => void) {

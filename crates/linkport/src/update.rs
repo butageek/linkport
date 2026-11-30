@@ -186,19 +186,38 @@ pub fn tray_failed_text(checked: Option<&UpdateCheck>) -> (String, String) {
 }
 
 /// PowerShell that downloads the official installer (the README one-liner's
-/// script) and runs it. Download-then-run-as-file because `irm … | iex`
-/// cannot pass a script with a `param()` block through Windows PowerShell
-/// 5.1; `Stop` makes a failed download abort instead of running nothing.
+/// script) to a unique temp file and runs it, cleaning up the temp file on
+/// exit. Download-then-run-as-file because `irm … | iex` cannot pass a script
+/// with a `param()` block through Windows PowerShell 5.1; `Stop` makes a
+/// failed download abort instead of running nothing.
 pub fn installer_script() -> String {
     format!(
         "$ErrorActionPreference = 'Stop'; \
-         irm https://raw.githubusercontent.com/{REPO}/main/tools/install.ps1 \
-         -OutFile \"$env:TEMP\\linkport-install.ps1\"; \
-         & \"$env:TEMP\\linkport-install.ps1\""
+         $p = Join-Path (Resolve-Path -LiteralPath $env:TEMP).Path ('linkport-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); \
+         try {{ \
+           irm https://raw.githubusercontent.com/{REPO}/main/tools/install.ps1 -OutFile $p; \
+           & $p \
+         }} finally {{ \
+           try {{ Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }} catch {{ }} \
+         }}"
     )
 }
 
-/// Spawn the installer hidden, with its output appended to `log` (the
+/// Resolve the absolute Windows PowerShell binary path so CWD binary
+/// planting cannot hijack `powershell`.
+#[cfg(windows)]
+fn powershell_exe() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let candidate =
+        std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    if candidate.exists() {
+        candidate
+    } else {
+        std::path::PathBuf::from("powershell.exe")
+    }
+}
+
+/// Spawn the installer hidden, with its output written to `log` (the
 /// daemon is gone by the time it finishes, so piping would break — a file
 /// the user can open afterwards is the useful transcript).
 #[cfg(windows)]
@@ -206,9 +225,12 @@ pub fn spawn_installer(log: &std::path::Path) -> std::io::Result<std::process::C
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Some(parent) = log.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let out = std::fs::File::create(log)?;
     let err = out.try_clone()?;
-    std::process::Command::new("powershell")
+    std::process::Command::new(powershell_exe())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -235,7 +257,9 @@ pub fn install_in_background(state: &AppState) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        INSTALLING.store(true, Ordering::SeqCst);
+        if INSTALLING.swap(true, Ordering::SeqCst) {
+            return Err("an update is already being installed".to_string());
+        }
         crate::tray::notify_update_installing();
         let log = crate::paths::update_log_path();
         std::thread::spawn(move || {
@@ -360,9 +384,10 @@ mod tests {
         let script = installer_script();
         // Runs as a file: `irm | iex` cannot carry a param() block on PS 5.1.
         assert!(script.contains(&format!(
-            "irm https://raw.githubusercontent.com/{REPO}/main/tools/install.ps1 -OutFile"
+            "irm https://raw.githubusercontent.com/{REPO}/main/tools/install.ps1 -OutFile $p"
         )));
-        assert!(script.contains("& \"$env:TEMP\\linkport-install.ps1\""));
+        assert!(script.contains("& $p"));
+        assert!(script.contains("finally"));
         assert!(script.starts_with("$ErrorActionPreference = 'Stop';"));
     }
 }

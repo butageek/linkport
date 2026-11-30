@@ -55,7 +55,7 @@ pub fn discover_browsers() -> Vec<DiscoveredBrowser> {
     }
     // HKLM, its WOW6432Node mirror and HKCU can all register the same browser.
     let mut seen = std::collections::HashSet::new();
-    out.retain(|d| seen.insert((d.name.clone(), d.command.clone())));
+    out.retain(|d| seen.insert((d.name.to_ascii_lowercase(), d.command.to_ascii_lowercase())));
     out
 }
 

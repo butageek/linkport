@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const CONFIG_VERSION: u32 = 1;
 
@@ -139,19 +140,70 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
     Ok(toml::from_str(&raw)?)
 }
 
-/// Atomically write the config (temp file + rename).
+static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically write the config (unique temp file + atomic replace).
 pub fn save(path: &Path, cfg: &Config) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let raw = toml::to_string_pretty(cfg).map_err(io::Error::other)?;
-    let tmp = path.with_extension("toml.tmp");
+    let n = SAVE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.{}.{n}.tmp",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("config.toml"),
+        std::process::id(),
+    );
+    let tmp = path.with_file_name(tmp_name);
     fs::write(&tmp, raw)?;
-    fs::rename(&tmp, path).or_else(|e| {
-        // Windows: rename over an existing file fails; remove and retry.
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path).map_err(|_| e)
-    })
+    if let Err(e) = replace_file(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let src: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe {
+        MoveFileExW(
+            src.as_ptr(),
+            dst.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Returns human-readable warnings for problems that do not prevent saving.
@@ -206,6 +258,27 @@ pub fn validate(cfg: &Config) -> Vec<String> {
             warnings.push(format!(
                 "default_browser {d:?} is not defined in [browsers]"
             ));
+        }
+    }
+    if cfg.portal.port < 1024 {
+        warnings.push(format!(
+            "portal.port {} is below 1024 and may fail to bind",
+            cfg.portal.port
+        ));
+    }
+    for (id, b) in &cfg.browsers {
+        if id == TARGET_BLOCK || id == TARGET_RESOLVE {
+            warnings.push(format!(
+                "browser id {id:?} conflicts with reserved rule target {id:?}"
+            ));
+        }
+        if b.exe.trim().is_empty() {
+            warnings.push(format!("browser {id:?} has an empty executable path"));
+        }
+    }
+    for host in &cfg.redirect_hosts {
+        if let Err(e) = globset::Glob::new(host) {
+            warnings.push(format!("redirect_hosts entry {host:?} is invalid: {e}"));
         }
     }
     if cfg.browsers.is_empty() {

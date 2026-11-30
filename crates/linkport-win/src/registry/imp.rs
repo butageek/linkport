@@ -114,23 +114,33 @@ pub fn handler_ok() -> bool {
 /// the same in-place update browsers do on every release.
 pub fn repair_handler(open_command: &str) -> Result<(), String> {
     let icon = icon_source(open_command);
-    let updates = [
+    let required = [
         (OPEN_COMMAND_PATH.to_string(), open_command.to_string()),
-        (
-            format!(r"Software\Classes\{PROG_ID}\DefaultIcon"),
-            icon.clone(),
-        ),
         (
             format!(r"{APP_REG_PATH}\shell\open\command"),
             open_command.to_string(),
         ),
+    ];
+    let optional = [
+        (
+            format!(r"Software\Classes\{PROG_ID}\DefaultIcon"),
+            icon.clone(),
+        ),
         (format!(r"{APP_REG_PATH}\DefaultIcon"), icon),
     ];
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for (key_path, value) in &updates {
+    for (key_path, value) in &required {
         hkcu.open_subkey_with_flags(key_path, KEY_SET_VALUE)
             .and_then(|k| k.set_value("", value))
             .map_err(|e| format!("handler repair failed for {key_path}: {e}"))?;
+    }
+    // Older registrations predate DefaultIcon subkeys: only update them in
+    // place if already present so we never fail the command repair or touch
+    // key structure.
+    for (key_path, value) in &optional {
+        if let Ok(k) = hkcu.open_subkey_with_flags(key_path, KEY_SET_VALUE) {
+            let _ = k.set_value("", value);
+        }
     }
     Ok(())
 }
