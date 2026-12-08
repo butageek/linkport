@@ -4,26 +4,24 @@
 #   └─ linkport-<version>-win64/ { linkport.exe, linkport-cli.exe,
 #      QUICK-START.txt, LICENSE }
 #
-# Runs the full build first (frontend + cross-compile) so the zip is
-# always fresh. Recipients follow QUICK-START.txt; expect SmartScreen to
-# warn on the unsigned exes ("More info" > "Run anyway").
+# Runs ./scripts/build.sh first so the zip is always fresh. Recipients follow
+# QUICK-START.txt; expect SmartScreen to warn on the unsigned exes ("More
+# info" > "Run anyway").
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
-TARGET_DIR=target/x86_64-pc-windows-gnu/release
+VERSION=$(grep -m1 'var Version' internal/version/version.go | sed 's/.*"\(.*\)"/\1/')
+BIN_DIR="dist/windows-amd64"
 STAGE="dist/linkport-$VERSION-win64"
 
 ./scripts/build.sh
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-cp "$TARGET_DIR/linkport.exe" "$TARGET_DIR/linkport-cli.exe" "$STAGE/"
+cp "$BIN_DIR/linkport.exe" "$BIN_DIR/linkport-cli.exe" "$STAGE/"
 cp resources/quick-start.txt "$STAGE/QUICK-START.txt"
 cp LICENSE "$STAGE/"
 
-# No `zip` in a default WSL install; python3's zipfile is always there.
-# (Concatenate the name — with_suffix would mangle the dotted version.)
 rm -f "$STAGE.zip"
 python3 - "$STAGE" <<'EOF'
 import pathlib, sys, zipfile

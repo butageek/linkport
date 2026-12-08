@@ -1,11 +1,8 @@
-"use client";
-
 import { useEffect, useState } from "react";
-import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { Globe, LayoutDashboard, Settings, Shuffle } from "lucide-react";
 
 import { api, getToken, setToken } from "@/lib/api";
+import { Link, usePathname } from "@/lib/router";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

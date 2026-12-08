@@ -1,5 +1,3 @@
-"use client";
-
 import { useId } from "react";
 
 // The Linkport mark: interlocked chain rings (over-under weave — each

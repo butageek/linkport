@@ -8,13 +8,13 @@
 #   powershell -c "irm https://raw.githubusercontent.com/butageek/linkport/main/tools/install.ps1 -OutFile $env:TEMP\linkport-install.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\linkport-install.ps1"
 #
 # More control:
-#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -BinDir .\target\x86_64-pc-windows-gnu\release
-#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -DownloadUrl https://github.com/butageek/linkport/releases/download/v0.5.0/linkport-0.5.0-win64.zip
+#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -BinDir .\dist\windows-amd64
+#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -DownloadUrl https://github.com/butageek/linkport/releases/download/v0.5.1/linkport-0.5.1-win64.zip
 #   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -InstallDir D:\Apps\Linkport -NoPath
 #
 # Source resolution order:
 #   1. -BinDir (a local build with both exes) / -DownloadUrl (a release zip)
-#   2. target\...\release next to this script (local builds)
+#   2. dist\windows-amd64 next to this script (local builds)
 #   3. the latest linkport-*-win64.zip asset of the GitHub releases of -Repo
 #
 # What it does:
@@ -252,6 +252,7 @@ try {
     }
     elseif ($PSScriptRoot) {
         $candidates = @(
+            (Join-Path $PSScriptRoot '..\dist\windows-amd64'),
             (Join-Path $PSScriptRoot '..\target\x86_64-pc-windows-gnu\release'),
             (Join-Path $PSScriptRoot '..\target\release')
         )
@@ -273,7 +274,7 @@ try {
     $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
     foreach ($name in @('linkport.exe', 'linkport-cli.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $BinDir $name))) {
-            throw "$name not found in '$BinDir'. Pass -BinDir, -DownloadUrl, or build with: cargo build --release --target x86_64-pc-windows-gnu"
+            throw "$name not found in '$BinDir'. Pass -BinDir, -DownloadUrl, or build with: ./scripts/build.sh"
         }
     }
     Write-Step "Using build: $BinDir"

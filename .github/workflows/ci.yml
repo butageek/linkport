@@ -1,10 +1,10 @@
-# Continuous integration: format check, unit tests, the Windows
-# cross-compile check and the portal build.
+# Continuous integration: format check, unit tests, vet on Linux & Windows,
+# Vite frontend build, and pure-Go Windows cross-compile (no mingw-w64).
 #
-# Deliberately NOT triggered by everyday pushes (those are for
-# preservation only) — run on demand with `gh workflow run CI` or the
-# Actions tab's "Run workflow" button. Pull requests are always checked,
-# and version tags get the full validation via release.yml.
+# Deliberately NOT triggered by everyday pushes (those are for preservation
+# only) — run on demand with `gh workflow run CI` or the Actions tab's
+# "Run workflow" button. Pull requests are always checked, and version tags get
+# full validation via release.yml.
 
 name: CI
 
@@ -22,13 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
         with:
-          targets: x86_64-pc-windows-gnu
-          components: rustfmt, clippy
-
-      - name: Install mingw-w64 (windows-gnu cross-linking)
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+          go-version-file: go.mod
 
       - uses: actions/setup-node@v5
         with:
@@ -37,19 +33,22 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Format check
-        run: cargo fmt --all --check
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
 
       - name: Unit tests
-        run: cargo test --workspace
+        run: go test -race ./...
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Vet (Linux)
+        run: go vet ./...
 
-      - name: Windows target check
-        run: cargo check --target x86_64-pc-windows-gnu --workspace --all-targets
+      - name: Vet (Windows amd64)
+        run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
 
-      - name: Build portal (static export, type-checks the frontend)
-        run: |
-          cd frontend
-          npm ci
-          npm run build
+      - name: Build frontend + cross-compile Windows binaries
+        run: ./scripts/build.sh

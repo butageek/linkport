@@ -1,17 +1,18 @@
-# Rust
-/target
-**/target
+# Go / generated Windows resources
+*.exe
+*.syso
+/internal/portal/dist/
 
-# Node
-node_modules/
-**/.next/
-frontend/out/
+# Node / Vite
+frontend/node_modules/
 *.tsbuildinfo
+
+# Build output
+/dist
 
 # Misc
 *.log
 .DS_Store
-/dist
 AGENTS.local.md
 .env*
 

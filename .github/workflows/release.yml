@@ -1,10 +1,8 @@
-# Release: pushing a version tag (v0.1.0) builds the Windows zip via
-# scripts/package.sh and publishes it as a GitHub Release with notes
-# generated from the commits since the previous tag (this repo pushes
-# directly to main, so GitHub's PR-based --generate-notes comes up empty).
-# End users install with the one-liner in the README; tools/install.ps1
-# fetches linkport-<version>-win64.zip from the latest release (and the
-# daemon's in-place update runs that same installer).
+# Release: pushing a version tag (v0.6.0) builds the Windows zip via
+# scripts/package.sh and publishes it as a GitHub Release with notes generated
+# from the commits since the previous tag. End users install with the one-liner
+# in the README; tools/install.ps1 fetches linkport-<version>-win64.zip from
+# the latest release (and the daemon's in-place update runs that same installer).
 
 name: Release
 
@@ -23,15 +21,9 @@ jobs:
         with:
           fetch-depth: 0 # full history: needed to list commits since the previous tag
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
         with:
-          targets: x86_64-pc-windows-gnu
-
-      - name: Install mingw-w64 (windows-gnu cross-linking)
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64
-
-      - name: Unit tests
-        run: cargo test --workspace
+          go-version-file: go.mod
 
       - uses: actions/setup-node@v5
         with:
@@ -39,13 +31,19 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Verify tag matches Cargo.toml and frontend/package.json versions
+      - name: Unit tests
+        run: go test ./...
+
+      - name: Vet (Windows amd64)
+        run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+
+      - name: Verify tag matches internal/version/version.go and frontend/package.json
         run: |
           TAG_VER="${GITHUB_REF_NAME#v}"
-          CARGO_VER="$(grep -m1 '^version' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          GO_VER="$(grep -m1 'var Version' internal/version/version.go | sed 's/.*"\(.*\)"/\1/')"
           PKG_VER="$(node -p "require('./frontend/package.json').version")"
-          if [ "$TAG_VER" != "$CARGO_VER" ] || [ "$TAG_VER" != "$PKG_VER" ]; then
-            echo "Version mismatch: tag=$GITHUB_REF_NAME Cargo.toml=$CARGO_VER package.json=$PKG_VER" >&2
+          if [ "$TAG_VER" != "$GO_VER" ] || [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Version mismatch: tag=$GITHUB_REF_NAME version.go=$GO_VER package.json=$PKG_VER" >&2
             exit 1
           fi
 
@@ -71,9 +69,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Idempotent: re-pushing/moving a tag updates the existing release
-          # instead of failing on the name conflict. Titles carry only the
-          # version number.
           NOTES_ARGS=(--title "${GITHUB_REF_NAME}")
           if [ -s release-notes.md ]; then
             NOTES_ARGS+=(--notes-file release-notes.md)
