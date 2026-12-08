@@ -8,10 +8,10 @@ gradient). No dependencies; run from the repo root:
 python3 scripts/gen_icon.py
 
 Outputs:
-- icon32.rgba      — 32x32 raw RGBA (tray icon, include_bytes'd by tray.rs)
+- icon32.rgba      — 32x32 raw RGBA (embedded by resources/embed.go for the tray)
 - icon32-grey.rgba — desaturated variant for the paused-routing tray state
 - icon.ico         — multi-size ICO (16/24/32/48/64 as DIB + 256 as PNG),
-  embedded into the Windows exes by build.rs (winresource) and referenced
+  embedded into the Windows exes by scripts/gen_winres.go and referenced
   by the DefaultIcon registry values written at registration.
 
 The portal's inline SVG mark (frontend/src/components/logo.tsx) mirrors

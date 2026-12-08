@@ -251,13 +251,10 @@ try {
         }
     }
     elseif ($PSScriptRoot) {
-        $candidates = @(
-            (Join-Path $PSScriptRoot '..\dist\windows-amd64'),
-            (Join-Path $PSScriptRoot '..\target\x86_64-pc-windows-gnu\release'),
-            (Join-Path $PSScriptRoot '..\target\release')
-        )
-        $found = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'linkport.exe') } | Select-Object -First 1
-        if ($found) { $BinDir = (Resolve-Path -LiteralPath $found).Path }
+        $candidate = Join-Path $PSScriptRoot '..\dist\windows-amd64'
+        if (Test-Path -LiteralPath (Join-Path $candidate 'linkport.exe')) {
+            $BinDir = (Resolve-Path -LiteralPath $candidate).Path
+        }
     }
 
     if ($BinDir -eq '') {
@@ -295,7 +292,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $BinDir 'linkport.exe') -Destination $targetExe -Force
     Copy-Item -LiteralPath (Join-Path $BinDir 'linkport-cli.exe') -Destination $targetCli -Force
     # Future-proofing: if a release ever ships helper DLLs next to the exes,
-    # bring them along (the mingw build links everything statically today).
+    # bring them along (the pure-Go build links everything statically today).
     Get-ChildItem -LiteralPath $BinDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Force
     }

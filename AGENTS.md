@@ -17,8 +17,8 @@ Development targets **Linux or WSL** (Windows binaries cross-compile with
 `CGO_ENABLED=0`); building directly on Windows works too.
 
 - Toolchain: **Go 1.24+**, **Node 20+/npm** (for `frontend/`), **Python 3**
-  (zip packaging & icon generation). **No `mingw-w64`, no CGO, no Rust, no
-  Next.js.**
+  (zip packaging & icon generation). Pure-Go cross-compilation (`CGO_ENABLED=0`,
+  no C compiler required).
 - Agents: ensure `go` is on `PATH` (e.g. `~/.local/go/bin` or `/usr/local/go/bin`).
 
 ## Commands
@@ -125,7 +125,7 @@ the portal/tray "Install update" action runs it.
 - `frontend/` — Vite + React 19 + Tailwind v4 + shadcn/ui SPA (builds directly
   into `internal/portal/dist/`).
 - `scripts/gen_winres.go` — pure-Go COFF `.syso` resource generator embedding
-  `resources/icon.ico` into Windows binaries without `mingw-w64`.
+  `resources/icon.ico` into Windows binaries (`CGO_ENABLED=0`).
 
 ## Verification checklist for changes
 
@@ -135,5 +135,5 @@ the portal/tray "Install update" action runs it.
 4. `./scripts/package.sh` (builds Vite SPA + both Windows exes with embedded
    icons + `dist/linkport-<ver>-win64.zip`)
 5. On Windows: test `tools\install.ps1 -BinDir .\dist\windows-amd64`, verify
-   tray left-click/right-click/pause icon swap, Task Manager RAM (~10 MB idle),
-   `linkport-cli.exe test "<url>"`, and `linkport-cli.exe stop`.
+   tray left-click/right-click/pause icon swap, `linkport-cli.exe test "<url>"`,
+   and `linkport-cli.exe stop`.

@@ -1,5 +1,5 @@
 # Continuous integration: format check, unit tests, vet on Linux & Windows,
-# Vite frontend build, and pure-Go Windows cross-compile (no mingw-w64).
+# Vite frontend build, and pure-Go Windows cross-compile (CGO_ENABLED=0).
 #
 # Deliberately NOT triggered by everyday pushes (those are for preservation
 # only) — run on demand with `gh workflow run CI` or the Actions tab's

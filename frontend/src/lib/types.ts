@@ -1,4 +1,4 @@
-// Types mirroring the Rust core structs (serde snake_case JSON).
+// Types mirroring the Go core/service JSON structs (snake_case).
 
 export interface Browser {
   display_name: string;

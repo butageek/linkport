@@ -13,9 +13,9 @@ browser profile based on rules you define, with zero configuration windows
 getting in your way.
 
 > Built in **pure Go (`CGO_ENABLED=0`)** + embedded **Vite / React / shadcn/ui**
-> SPA: ~10 MB idle tray RAM, sub-second Go builds, no `mingw-w64` or C
-> toolchain needed for Windows cross-compilation. See [AGENTS.md](AGENTS.md) for
-> the full build, deploy, and debugging playbook.
+> SPA: lightweight tray daemon, fast pure-Go cross-compilation, zero C
+> toolchain required. See [AGENTS.md](AGENTS.md) for the full build, deploy,
+> and debugging playbook.
 
 ## Install (Windows, no admin rights)
 
@@ -140,7 +140,7 @@ State lives in `%APPDATA%\linkport` (`~/.config/linkport` on Linux):
 
 ## Development
 
-Requirements: Go 1.24+ and Node 20+/npm (no C compiler, no `mingw-w64`).
+Requirements: Go 1.24+ and Node 20+/npm (pure-Go cross-compilation, no C compiler required).
 
 ```bash
 # terminal 1 — portal daemon

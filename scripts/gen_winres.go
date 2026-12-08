@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Pure-Go Windows .syso icon resource generator (zero CGO, zero mingw-w64).
+// Pure-Go Windows .syso icon resource generator (CGO_ENABLED=0).
 // Reads a multi-size .ico file and writes an amd64/arm64 COFF .rsrc object
 // with RT_ICON (3) and RT_GROUP_ICON (14, ID=1) so Go links the icon directly
 // into Windows executables (used by DefaultIcon "<exe>,0", Explorer, Start Menu).

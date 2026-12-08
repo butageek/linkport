@@ -10,7 +10,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-// OutcomeType discriminates Outcome in JSON (matches Rust serde snake_case tags).
+// OutcomeType discriminates Outcome in JSON (snake_case tags).
 type OutcomeType string
 
 const (
