@@ -3,6 +3,7 @@ import type {
   Config,
   Decision,
   EventItem,
+  RuleAuditReport,
   Status,
   UpdateInfo,
 } from "@/lib/types";
@@ -59,6 +60,7 @@ export const api = {
   events: (limit = 50) => call<EventItem[]>(`/api/events?limit=${limit}`),
   clearEvents: () =>
     call<{ ok: boolean; detail?: string }>("/api/events", { method: "DELETE" }),
+  auditRules: () => call<RuleAuditReport>("/api/rules/audit"),
   register: () =>
     call<{ ok: boolean; detail: string }>("/api/register", { method: "POST" }),
   unregister: () =>

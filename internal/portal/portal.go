@@ -306,6 +306,15 @@ func NewHandler(state *ServerState) http.Handler {
 		writeJSON(w, http.StatusOK, evs)
 	}))
 
+	mux.HandleFunc("GET /api/rules/audit", protected(func(w http.ResponseWriter, r *http.Request) {
+		report, err := state.Svc.AuditRules()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, report)
+	}))
+
 	mux.HandleFunc("DELETE /api/events", protected(func(w http.ResponseWriter, r *http.Request) {
 		if err := state.Svc.ClearEvents(); err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "detail": err.Error()})

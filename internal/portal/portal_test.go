@@ -1,6 +1,8 @@
 package portal
 
 import (
+	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/butageek/linkport/internal/core"
+	"github.com/butageek/linkport/internal/paths"
 )
 
 func TestHostHeaderValidation(t *testing.T) {
@@ -81,6 +86,67 @@ func TestAuthAndHostMiddleware(t *testing.T) {
 	}
 }
 
+func TestRulesAuditEndpoint(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("APPDATA", configHome)
+
+	cfg := core.DefaultConfig()
+	cfg.Browsers["ff"] = core.Browser{
+		DisplayName: "Firefox",
+		Exe:         "firefox.exe",
+		Args:        []string{"{url}"},
+	}
+	cfg.Rules = []core.Rule{
+		{Name: "first", Enabled: true, HostGlob: "example.com", Target: "ff"},
+		{Name: "dup", Enabled: true, HostGlob: "*.example.com", Target: "ff"},
+		{Name: "broken", Enabled: true, HostGlob: "broken.example", Target: "ghost"},
+	}
+	if err := core.SaveConfig(paths.ConfigPath(), cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	state := NewState("secret-token", 14200, nil)
+	h := NewHandler(state)
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:14200/api/rules/audit", nil)
+	req.Host = "127.0.0.1:14200"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:14200/api/rules/audit", nil)
+	req.Host = "127.0.0.1:14200"
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with token, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var report core.RuleAuditReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+		t.Fatalf("decode audit report: %v", err)
+	}
+	if len(report.Duplicates) != 1 || report.Duplicates[0].Keep.Index != 0 ||
+		len(report.Duplicates[0].Remove) != 1 || report.Duplicates[0].Remove[0].Index != 1 {
+		t.Fatalf("unexpected duplicates: %+v", report.Duplicates)
+	}
+	if report.Conflicts == nil {
+		t.Fatal("expected conflicts to encode as [] not null")
+	}
+	if len(report.Conflicts) != 0 {
+		t.Fatalf("unexpected conflicts: %+v", report.Conflicts)
+	}
+	if len(report.Dead) != 1 || report.Dead[0].Index != 2 || report.Dead[0].Name != "broken" {
+		t.Fatalf("unexpected dead: %+v", report.Dead)
+	}
+	if len(report.Dead[0].Reasons) == 0 {
+		t.Fatalf("expected dead reason: %+v", report.Dead[0])
+	}
+}
+
 func TestRequestQuitWithoutDaemonIsNotRunning(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -118,7 +184,7 @@ func TestRequestQuitSendsBearerTokenAndWaitsForShutdown(t *testing.T) {
 	}()
 	go func() {
 		<-state.QuitChan()
-		_ = srv.Close()
+		_ = srv.Shutdown(context.Background())
 	}()
 
 	out, err := requestQuitAt(addr, tokPath)

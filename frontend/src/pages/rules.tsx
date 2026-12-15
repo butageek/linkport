@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Eraser, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { api } from "@/lib/api";
-import type { Browser, Rule } from "@/lib/types";
+import type { Browser, Rule, RuleAuditRef, RuleAuditReport } from "@/lib/types";
 import { useConfigEditor } from "@/lib/use-config-editor";
+import { RulesCleanupCard } from "@/components/rules-cleanup";
 import { SavedIndicator } from "@/components/saved-indicator";
 import { WarningsBanner } from "@/components/warnings-banner";
 import { Badge } from "@/components/ui/badge";
@@ -98,10 +99,13 @@ function destinationParam(url: string): string {
 }
 
 export default function RulesPage() {
-  const { config, setConfig, error, setError, warnings, mutate, justSaved } =
+  const { config, setConfig, error, setError, warnings, mutate, justSaved, busy } =
     useConfigEditor();
   // null = form closed; -1 = creating new; >= 0 = editing rules[index]
   const [editing, setEditing] = useState<{ index: number; draft: Rule } | null>(null);
+  const [audit, setAudit] = useState<RuleAuditReport | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
 
   function updateDraft(patch: Partial<Rule>) {
     setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
@@ -159,6 +163,72 @@ export default function RulesPage() {
     });
   }
 
+  async function loadAudit() {
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      setAudit(await api.auditRules());
+    } catch (e) {
+      setAuditError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAuditLoading(false);
+    }
+  }
+
+  async function fixAll(remove: number[]) {
+    if (!audit || !config || remove.length === 0) return;
+
+    const refs = new Map<number, RuleAuditRef>();
+    for (const group of audit.duplicates) {
+      refs.set(group.keep.index, group.keep);
+      for (const r of group.remove) refs.set(r.index, r);
+    }
+    for (const group of audit.conflicts) {
+      for (const r of group.rules) refs.set(r.index, r);
+    }
+    for (const r of audit.dead) refs.set(r.index, r);
+
+    const stale = remove.some((i) => {
+      const ref = refs.get(i);
+      const rule = config.rules[i];
+      return (
+        !ref ||
+        !rule ||
+        !rule.enabled ||
+        rule.name !== ref.name ||
+        rule.target !== ref.target ||
+        rule.incognito !== ref.incognito
+      );
+    });
+    if (stale) {
+      setAuditError(
+        "Rules changed since the scan. Re-scan to review before applying.",
+      );
+      return;
+    }
+
+    const removeSet = new Set(remove);
+    setEditing((prev) => {
+      if (!prev || prev.index < 0) return prev;
+      if (removeSet.has(prev.index)) return null;
+      const shift = remove.filter((i) => i < prev.index).length;
+      return shift > 0 ? { ...prev, index: prev.index - shift } : prev;
+    });
+
+    await mutate((c) => {
+      for (const i of [...remove].sort((a, b) => b - a)) {
+        if (i >= 0 && i < c.rules.length) c.rules.splice(i, 1);
+      }
+    });
+
+    try {
+      setAudit(await api.auditRules());
+      setAuditError(null);
+    } catch (e) {
+      setAuditError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   function submitDraft(e: React.FormEvent) {
     e.preventDefault();
     if (!editing || !config) return;
@@ -177,7 +247,7 @@ export default function RulesPage() {
       if (editing.index >= 0 && editing.index < c.rules.length) {
         c.rules[editing.index] = clean;
       } else {
-        c.rules.push(clean);
+        c.rules.unshift(clean);
       }
     });
     setEditing(null);
@@ -192,16 +262,39 @@ export default function RulesPage() {
         <h1 className="text-2xl font-semibold">Rules</h1>
         <SavedIndicator show={justSaved} />
       </div>
-      <Button
-        variant="outline"
-        onClick={() => setEditing({ index: -1, draft: emptyRule() })}
-      >
-        <Plus /> Add rule
-      </Button>
+      <div className="flex items-center gap-2">
+        <Button
+          variant="outline"
+          onClick={() => void loadAudit()}
+          disabled={auditLoading}
+        >
+          <Eraser /> {auditLoading ? "Scanning…" : "Clean up"}
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => setEditing({ index: -1, draft: emptyRule() })}
+        >
+          <Plus /> Add rule
+        </Button>
+      </div>
       </div>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
       <WarningsBanner warnings={warnings} />
+      {auditError && <p className="text-sm text-destructive">{auditError}</p>}
+
+      {audit && config && (
+        <RulesCleanupCard
+          audit={audit}
+          browsers={config.browsers}
+          busy={busy}
+          onFixAll={fixAll}
+          onClose={() => {
+            setAudit(null);
+            setAuditError(null);
+          }}
+        />
+      )}
 
       {editing && (
         <Card>

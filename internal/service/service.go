@@ -154,6 +154,14 @@ func (s *Service) Events(limit int) []core.Event {
 	return core.ReadRecentEvents(paths.EventsPath(), limit)
 }
 
+func (s *Service) AuditRules() (core.RuleAuditReport, error) {
+	cfg, err := paths.LoadConfig()
+	if err != nil {
+		return core.RuleAuditReport{}, err
+	}
+	return core.AuditRules(cfg), nil
+}
+
 func (s *Service) ClearEvents() error {
 	if err := os.Remove(paths.EventsPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

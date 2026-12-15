@@ -57,6 +57,30 @@ export interface Decision {
   resolved_url?: string | null;
 }
 
+export interface RuleAuditRef {
+  index: number;
+  name: string;
+  matchers: string[];
+  target: string;
+  incognito: boolean;
+  reasons?: string[];
+}
+
+export interface DuplicateRuleGroup {
+  keep: RuleAuditRef;
+  remove: RuleAuditRef[];
+}
+
+export interface ConflictRuleGroup {
+  rules: RuleAuditRef[];
+}
+
+export interface RuleAuditReport {
+  dead: RuleAuditRef[];
+  duplicates: DuplicateRuleGroup[];
+  conflicts: ConflictRuleGroup[];
+}
+
 export interface EventItem {
   timestamp: string;
   url: string;
