@@ -20,9 +20,14 @@ export function useConfigEditor() {
   // Latest config incl. not-yet-persisted mutations (setConfig alone lags
   // one render, which loses rapid consecutive mutations).
   const configRef = useRef<Config | null>(null);
-  // Only the newest PUT's response may touch state; an older in-flight
-  // response must not clobber a newer mutation.
+  // Monotonic mutation sequence; only the newest PUT may touch state.
   const seq = useRef(0);
+  // Serialized save queue: at most one PUT in flight. Rapid mutations
+  // coalesce — each pump iteration flushes the latest configRef.current.
+  // Waiters resolve once a PUT covering their seq has persisted (or a
+  // superseding PUT has, when one was queued behind the failed/stale one).
+  const saveQueue = useRef<{ seq: number; resolve: () => void }[]>([]);
+  const pumping = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -48,9 +53,63 @@ export function useConfigEditor() {
     }, 2000);
   }
 
-  async function mutate(fn: (c: Config) => void) {
+  function resolveUpTo(upTo: number) {
+    const remaining: typeof saveQueue.current = [];
+    for (const waiter of saveQueue.current) {
+      if (waiter.seq <= upTo) waiter.resolve();
+      else remaining.push(waiter);
+    }
+    saveQueue.current = remaining;
+  }
+
+  async function pumpSaves() {
+    if (pumping.current) return;
+    pumping.current = true;
+    try {
+      while (saveQueue.current.length > 0) {
+        const target = configRef.current;
+        if (!target) {
+          for (const waiter of saveQueue.current.splice(0)) waiter.resolve();
+          break;
+        }
+        const targetSeq = seq.current;
+        try {
+          const res = await api.saveConfig(target);
+          if (targetSeq === seq.current) {
+            updateConfig(res.config ?? target); // server may amend default_browser
+            setWarnings(res.warnings);
+            flashSaved();
+          }
+          resolveUpTo(targetSeq);
+        } catch (e) {
+          if (targetSeq !== seq.current) {
+            // Superseded by a newer mutation: loop flushes the latest
+            // configRef.current; waiters resolve once that persists.
+            continue;
+          }
+          setError(e instanceof Error ? e.message : String(e));
+          try {
+            const disk = await api.getConfig(); // resync: disk is the truth
+            if (seq.current === targetSeq) updateConfig(disk);
+          } catch {
+            /* portal unreachable; the error above already says so */
+          }
+          resolveUpTo(targetSeq);
+        }
+      }
+    } finally {
+      pumping.current = false;
+      if (saveQueue.current.length === 0) {
+        setBusy(false);
+      } else {
+        void pumpSaves();
+      }
+    }
+  }
+
+  function mutate(fn: (c: Config) => void) {
     const base = configRef.current;
-    if (!base) return;
+    if (!base) return Promise.resolve();
     const next = structuredClone(base);
     fn(next);
     const mySeq = ++seq.current;
@@ -58,23 +117,10 @@ export function useConfigEditor() {
     setWarnings([]);
     setBusy(true);
     setError(null);
-    try {
-      const res = await api.saveConfig(next);
-      if (mySeq !== seq.current) return; // superseded by a newer mutation
-      updateConfig(res.config ?? next); // server may amend default_browser
-      setWarnings(res.warnings);
-      flashSaved();
-    } catch (e) {
-      if (mySeq !== seq.current) return;
-      setError(e instanceof Error ? e.message : String(e));
-      try {
-        updateConfig(await api.getConfig()); // resync: disk is the truth
-      } catch {
-        /* portal unreachable; the error above already says so */
-      }
-    } finally {
-      if (mySeq === seq.current) setBusy(false);
-    }
+    return new Promise<void>((resolve) => {
+      saveQueue.current.push({ seq: mySeq, resolve });
+      void pumpSaves();
+    });
   }
 
   return {

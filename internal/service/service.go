@@ -42,6 +42,7 @@ type DiscoveredEntry struct {
 // Service is the framework-free application controller used by the desktop UI.
 type Service struct {
 	mu           sync.Mutex
+	configMu     sync.Mutex
 	latestUpdate *update.CheckResult
 }
 
@@ -85,11 +86,17 @@ func (s *Service) Status(portalURL string) Status {
 }
 
 func (s *Service) GetConfig() (core.Config, error) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	return paths.LoadConfig()
 }
 
 // SaveConfig normalizes default_browser, validates, and atomically persists config.toml.
 func (s *Service) SaveConfig(cfg core.Config) (core.Config, []string, error) {
+	// Serialize writers: concurrent PUTs must not finish out of order
+	// and silently overwrite a newer config with a stale one.
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	cfg.DefaultBrowser = ResolveDefault(cfg, win.SystemDefaultExe())
 	warnings := core.ValidateConfig(cfg)
 	if err := core.SaveConfig(paths.ConfigPath(), cfg); err != nil {

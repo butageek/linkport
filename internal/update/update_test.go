@@ -77,10 +77,38 @@ func TestInstallerScript(t *testing.T) {
 	if !strings.HasPrefix(s, "$ErrorActionPreference = 'Stop';") {
 		t.Fatalf("missing ErrorActionPreference: %s", s)
 	}
+	tls := "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12"
+	if !strings.Contains(s, tls) {
+		t.Fatalf("missing TLS 1.2 setup: %s", s)
+	}
+	if strings.Index(s, tls) > strings.Index(s, "irm ") {
+		t.Fatalf("TLS 1.2 must be enabled before irm: %s", s)
+	}
 	if !strings.Contains(s, "irm https://raw.githubusercontent.com/"+Repo+"/main/tools/install.ps1 -OutFile $p") {
 		t.Fatalf("missing download command: %s", s)
 	}
 	if !strings.Contains(s, "& $p") || !strings.Contains(s, "finally") {
 		t.Fatalf("missing invocation/cleanup: %s", s)
+	}
+	if s != InstallerScriptFor("") {
+		t.Fatal("InstallerScript() must equal InstallerScriptFor(\"\")")
+	}
+	if strings.Contains(s, "-InstallDir") {
+		t.Fatalf("default script must not pass -InstallDir: %s", s)
+	}
+}
+
+func TestInstallerScriptForInstallDir(t *testing.T) {
+	s := InstallerScriptFor(`D:\Apps\Linkport`)
+	if !strings.Contains(s, `-InstallDir 'D:\Apps\Linkport'`) {
+		t.Fatalf("missing -InstallDir: %s", s)
+	}
+	// Single quotes in PS single-quoted strings escape by doubling.
+	s = InstallerScriptFor(`C:\Users\o'brien\Linkport`)
+	if !strings.Contains(s, `-InstallDir 'C:\Users\o''brien\Linkport'`) {
+		t.Fatalf("single quote not escaped: %s", s)
+	}
+	if strings.Contains(s, `o'brien`) && !strings.Contains(s, `o''brien`) {
+		t.Fatalf("unescaped single quote: %s", s)
 	}
 }

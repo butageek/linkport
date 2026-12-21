@@ -526,8 +526,12 @@ func devCORS(next http.Handler) http.Handler {
 // IsLinkportDaemon probes 127.0.0.1:{port}/api/ping to confirm the listener
 // is actually Linkport (never leak our bearer token to an unrelated service).
 func IsLinkportDaemon(port uint16) bool {
+	return isLinkportDaemonAt(fmt.Sprintf("127.0.0.1:%d", port))
+}
+
+func isLinkportDaemonAt(addr string) bool {
 	client := &http.Client{Timeout: 500 * time.Millisecond}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/ping", port))
+	resp, err := client.Get("http://" + addr + "/api/ping")
 	if err != nil {
 		return false
 	}
@@ -552,11 +556,11 @@ func RequestQuit() (QuitOutcome, error) {
 }
 
 func requestQuitAt(addr, tokenPath string) (QuitOutcome, error) {
-	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
-	if err != nil {
+	// Never send the bearer token to an unrelated service that happens
+	// to own the configured port: confirm via /api/ping first.
+	if !isLinkportDaemonAt(addr) {
 		return QuitNotRunning, nil
 	}
-	_ = conn.Close()
 
 	tokBytes, err := os.ReadFile(tokenPath)
 	if err != nil {

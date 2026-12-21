@@ -97,13 +97,16 @@ Two binaries ship side by side:
   Targets are browser IDs (optionally incognito/private), `block`, or `resolve`.
 - **Redirect resolution** — rules with the `resolve` target mark
   tracker/shortener domains: their links are followed to the final destination
-  (headers only, never page content, SSRF-protected against private/loopback
-  addresses) and rules are re-evaluated against it.
+  (headers only, never page content, SSRF-protected with pinned-IP dialing
+  against DNS rebinding and private/loopback/reserved/NAT64 ranges) and rules
+  are re-evaluated against it.
 - **Web portal** (Vite + React 19 + TypeScript + shadcn/ui + Tailwind v4,
   embedded via `embed.FS`): Dashboard with live dry-run trace + link history
-  and one-click "+ from host" rule prefill, Rules editor with reorder/toggles,
-  Browsers page with Windows registry auto-detection, Settings with one-click
-  registration and in-app updates.
+  and one-click "+ from host" rule prefill, Rules editor with reorder/toggles
+  and static **Clean up** audit (dead/duplicate/conflicting rules with
+  one-click fix), Browsers page with Windows registry auto-detection, Settings
+  with one-click registration and in-app updates (TLS 1.2 on PowerShell 5.1,
+  upgrades custom install directories in place).
 - **System tray** — pure-Go Win32 `Shell_NotifyIconW` (zero CGO, recovers on
   Explorer restart), left-click opens portal, right-click menu with **Copy
   portal URL**, **Start Linkport when I sign in**, **Pause routing** (grey icon
@@ -119,8 +122,8 @@ cmd/
 ├── linkport/        # GUI-subsystem main binary (-H=windowsgui)
 └── linkport-cli/    # Console CLI (test, open, serve, register, stop, portal-url)
 internal/
-├── core/            # Pure Go: config model, rule engine, browser launcher, JSONL log
-├── redirect/        # Headers-only 3xx resolver with SSRF IP/DNS guard
+├── core/            # Pure Go: config model, rule engine, rules audit, launcher, JSONL log
+├── redirect/        # Headers-only 3xx resolver with pinned-IP SSRF/DNS guard
 ├── paths/           # %APPDATA%\linkport paths, token, paused.flag
 ├── win/             # Windows HKCU registry, browser discovery, autostart, shortcut
 ├── open/            # Daemon-independent URL hot path + self-heal registration

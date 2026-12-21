@@ -162,7 +162,7 @@ type Handle struct {
 
 type trayInstance struct {
 	state            *portal.ServerState
-	hwnd             windows.Handle
+	hwnd             atomic.Uintptr
 	iconActive       windows.Handle
 	iconPaused       windows.Handle
 	taskbarCreatedId uint32
@@ -206,8 +206,8 @@ func (h *Handle) Stop() {
 }
 
 func (t *trayInstance) post(msg uint32) {
-	if t.hwnd != 0 {
-		_, _, _ = procPostMessageW.Call(uintptr(t.hwnd), uintptr(msg), 0, 0)
+	if hwnd := t.hwnd.Load(); hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, uintptr(msg), 0, 0)
 	}
 }
 
@@ -240,7 +240,8 @@ func (t *trayInstance) run(ready chan struct{}) error {
 		close(ready)
 		return fmt.Errorf("CreateWindowExW: %w", err)
 	}
-	t.hwnd = windows.Handle(hwnd)
+	t.hwnd.Store(hwnd)
+	defer t.hwnd.Store(0)
 
 	t.iconActive = iconFromPNG(resources.TrayIconPNG(false))
 	t.iconPaused = iconFromPNG(resources.TrayIconPNG(true))
@@ -294,6 +295,7 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 			_, _, _ = procDestroyWindow.Call(uintptr(hwnd))
 			return 0
 		case wmDestroy:
+			t.hwnd.Store(0)
 			_, _, _ = procPostQuitMessage.Call(0)
 			return 0
 		}
@@ -322,7 +324,7 @@ func (t *trayInstance) currentTooltip() string {
 func (t *trayInstance) makeNID() notifyIconDataW {
 	nid := notifyIconDataW{
 		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
-		hwnd:             t.hwnd,
+		hwnd:             windows.Handle(t.hwnd.Load()),
 		uID:              1,
 		uFlags:           nifMessage | nifIcon | nifTip,
 		uCallbackMessage: wmTrayCallback,
@@ -333,7 +335,7 @@ func (t *trayInstance) makeNID() notifyIconDataW {
 }
 
 func (t *trayInstance) addIcon() {
-	if t.added || t.hwnd == 0 {
+	if t.added || t.hwnd.Load() == 0 {
 		return
 	}
 	nid := t.makeNID()
@@ -343,7 +345,7 @@ func (t *trayInstance) addIcon() {
 }
 
 func (t *trayInstance) modifyIcon() {
-	if !t.added || t.hwnd == 0 {
+	if !t.added || t.hwnd.Load() == 0 {
 		return
 	}
 	nid := t.makeNID()
@@ -351,12 +353,12 @@ func (t *trayInstance) modifyIcon() {
 }
 
 func (t *trayInstance) removeIcon() {
-	if !t.added || t.hwnd == 0 {
+	if !t.added || t.hwnd.Load() == 0 {
 		return
 	}
 	nid := notifyIconDataW{
 		cbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
-		hwnd:   t.hwnd,
+		hwnd:   windows.Handle(t.hwnd.Load()),
 		uID:    1,
 	}
 	_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
@@ -411,23 +413,24 @@ func (t *trayInstance) showContextMenu() {
 	appendItem(mfString, cmdQuit, "Quit Linkport")
 
 	var pt point
+	hwnd := t.hwnd.Load()
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	_, _, _ = procSetForegroundWindow.Call(uintptr(t.hwnd))
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
 	cmd, _, _ := procTrackPopupMenuEx.Call(
 		hmenu,
 		tpmRightButton|tpmReturnCmd|tpmNoNotify,
 		uintptr(pt.x),
 		uintptr(pt.y),
-		uintptr(t.hwnd),
+		hwnd,
 		0,
 	)
-	_, _, _ = procPostMessageW.Call(uintptr(t.hwnd), wmNull, 0, 0)
+	_, _, _ = procPostMessageW.Call(hwnd, wmNull, 0, 0)
 
 	switch cmd {
 	case cmdOpen:
 		go portal.OpenPortalURL(t.state.Port, t.state.Token)
 	case cmdCopy:
-		setClipboardText(t.state.PortalURL())
+		setClipboardText(t.hwnd.Load(), t.state.PortalURL())
 	case cmdAutoStart:
 		if _, err := t.state.Svc.ToggleAutoStart(); err != nil {
 			fmt.Fprintf(os.Stderr, "linkport: auto-start toggle failed: %v\n", err)
@@ -487,8 +490,8 @@ func copyUTF16(dst []uint16, s string) {
 	dst[n] = 0
 }
 
-func setClipboardText(text string) bool {
-	r, _, _ := procOpenClipboard.Call(0)
+func setClipboardText(hwnd uintptr, text string) bool {
+	r, _, _ := procOpenClipboard.Call(hwnd)
 	if r == 0 {
 		return false
 	}

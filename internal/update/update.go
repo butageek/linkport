@@ -179,16 +179,30 @@ func TrayFailedText(checked *CheckResult) (action, status string) {
 // InstallerScript returns the PS 5.1-safe command that downloads tools/install.ps1
 // to a unique temp file and executes it.
 func InstallerScript() string {
+	return InstallerScriptFor("")
+}
+
+// InstallerScriptFor is InstallerScript optionally passing -InstallDir so
+// custom install locations upgrade in place. installDir is embedded as a
+// PowerShell single-quoted string (embedded quotes doubled).
+func InstallerScriptFor(installDir string) string {
+	invoke := "& $p"
+	if installDir != "" {
+		escaped := strings.ReplaceAll(installDir, "'", "''")
+		invoke += " -InstallDir '" + escaped + "'"
+	}
 	return fmt.Sprintf(
 		"$ErrorActionPreference = 'Stop'; "+
+			"[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; "+
 			"$p = Join-Path (Resolve-Path -LiteralPath $env:TEMP).Path ('linkport-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); "+
 			"try { "+
 			"irm https://raw.githubusercontent.com/%s/main/tools/install.ps1 -OutFile $p; "+
-			"& $p "+
+			"%s "+
 			"} finally { "+
 			"try { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue } catch { } "+
 			"}",
 		Repo,
+		invoke,
 	)
 }
 

@@ -75,11 +75,14 @@ Once moved, registration is repointed **in place** — never re-created — by
 Pattern: **the official installer (`tools/install.ps1`) is the upgrader**, and
 the portal/tray "Install update" action runs it.
 
-- `tools/install.ps1` installs to `%LOCALAPPDATA%\Programs\Linkport`, runs
-  `linkport-cli stop` (which POSTs `/api/quit` with the bearer token so the
-  tray removes its icon via `NIM_DELETE` — zero ghost icon), replaces both
-  exes, refreshes the Start Menu shortcut / PATH / HKCU registration in place,
-  and relaunches `linkport.exe serve`.
+- `tools/install.ps1` installs to `%LOCALAPPDATA%\Programs\Linkport` (or a
+  custom `-InstallDir`), runs `linkport-cli stop` (which probes `/api/ping`
+  before POSTing `/api/quit` with the bearer token so the token never leaks to
+  an unrelated listener and the tray removes its icon via `NIM_DELETE` — zero
+  ghost icon), replaces both exes, refreshes the Start Menu shortcut / PATH /
+  HKCU registration in place, and relaunches `linkport.exe serve`. The in-app
+  updater enables TLS 1.2 before downloading `install.ps1` on PowerShell 5.1
+  and passes `-InstallDir` for the running executable's directory.
 - `tools/uninstall.ps1` reverses it and keeps `%APPDATA%\linkport` unless
   `-PurgeData`.
 - PowerShell 5.1 gotchas documented in `tools/install.ps1` still apply: no
@@ -105,9 +108,10 @@ the portal/tray "Install update" action runs it.
 - `cmd/linkport-cli` — console CLI: `init`, `open`, `serve`, `test`,
   `register`, `unregister`, `browsers`, `stop`, `portal-url`, `version`.
 - `internal/core` — pure Go, zero OS deps: `config.go`, `engine.go`,
-  `launcher.go`, `event.go`, atomic replace (`replace_*.go`).
+  `rules_audit.go`, `launcher.go`, `event.go`, atomic replace (`replace_*.go`).
 - `internal/redirect` — headers-only 3xx redirect follower (max 5 hops, 5s
-  timeout, browser UA) with SSRF IP/DNS guard.
+  timeout, browser UA) with pinned-IP SSRF/DNS-rebinding guard and
+  private/reserved/NAT64 IP filtering.
 - `internal/win` — Windows HKCU registry, browser discovery, `UserChoice`
   default detection, `Run` auto-start, and Start Menu `.lnk` behind
   `//go:build windows` with `!windows` stubs.
@@ -115,7 +119,8 @@ the portal/tray "Install update" action runs it.
   `LaunchBrowser`, `HealWindowsRegistration`).
 - `internal/update` — GitHub `releases/latest` check, strict 3-part semver,
   tray labels, and hidden PowerShell installer spawn.
-- `internal/service` — application controller shared by portal and tray.
+- `internal/service` — application controller shared by portal and tray
+  (serializes `GetConfig`/`SaveConfig` with `configMu`).
 - `internal/portal` — Go stdlib `net/http` server on `127.0.0.1`, DNS-rebinding
   `Host` check, constant-time Bearer token auth, `//go:embed all:dist` (behind
   `//go:build embed_portal`), and `RequestQuit` / `OpenPortalURL`.

@@ -55,12 +55,18 @@ func startInstaller(logPath string) (*exec.Cmd, *os.File, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// Upgrade in place: pass the running executable's directory so a
+	// custom install location is not duplicated into the default one.
+	installDir := ""
+	if exe, err := os.Executable(); err == nil {
+		installDir = filepath.Dir(exe)
+	}
 	cmd := exec.Command(
 		win.PowershellExe(),
 		"-NoProfile",
 		"-NonInteractive",
 		"-ExecutionPolicy", "Bypass",
-		"-Command", InstallerScript(),
+		"-Command", InstallerScriptFor(installDir),
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	cmd.Stdout = f

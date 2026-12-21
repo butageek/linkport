@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/butageek/linkport/internal/core"
@@ -17,6 +19,62 @@ func makeBrowsers(ids ...string) map[string]core.Browser {
 		}
 	}
 	return m
+}
+
+func TestConcurrentSaveConfig(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("APPDATA", configHome)
+
+	svc := New()
+	const n = 24
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			cfg := core.DefaultConfig()
+			cfg.Browsers = makeBrowsers("ff")
+			cfg.DefaultBrowser = "ff"
+			cfg.Rules = []core.Rule{{
+				Name:     fmt.Sprintf("rule-%d", i),
+				Enabled:  true,
+				HostGlob: "example.com",
+				Target:   "ff",
+			}}
+			if _, _, err := svc.SaveConfig(cfg); err != nil {
+				errs <- err
+				return
+			}
+			// Concurrent reads must never observe a torn config.
+			if _, err := svc.GetConfig(); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent SaveConfig/GetConfig: %v", err)
+	}
+	cfg, err := svc.GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig after concurrent saves: %v", err)
+	}
+	if len(cfg.Rules) != 1 {
+		t.Fatalf("expected exactly 1 rule in final config, got %+v", cfg.Rules)
+	}
+	var ok bool
+	for i := range n {
+		if cfg.Rules[0].Name == fmt.Sprintf("rule-%d", i) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		t.Fatalf("final config rule %q is not one of the submitted configs (torn/lost write)", cfg.Rules[0].Name)
+	}
 }
 
 func TestResolveDefault(t *testing.T) {

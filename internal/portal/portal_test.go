@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/butageek/linkport/internal/core"
@@ -162,6 +163,49 @@ func TestRequestQuitWithoutDaemonIsNotRunning(t *testing.T) {
 	}
 	if out != QuitNotRunning {
 		t.Fatalf("got %v, want QuitNotRunning", out)
+	}
+}
+
+func TestRequestQuitDoesNotLeakTokenToUnrelatedService(t *testing.T) {
+	var mu sync.Mutex
+	var sawAuth, sawQuit bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if r.Header.Get("Authorization") != "" {
+			sawAuth = true
+		}
+		if r.URL.Path == "/api/quit" {
+			sawQuit = true
+		}
+		mu.Unlock()
+		if r.URL.Path == "/api/ping" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":false,"app":"other"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tokPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokPath, []byte("super-secret-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	out, err := requestQuitAt(addr, tokPath)
+	if err != nil {
+		t.Fatalf("requestQuitAt: %v", err)
+	}
+	if out != QuitNotRunning {
+		t.Fatalf("got %v, want QuitNotRunning", out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sawAuth {
+		t.Fatal("token leaked to unrelated service via Authorization header")
+	}
+	if sawQuit {
+		t.Fatal("unrelated service received /api/quit request")
 	}
 }
 

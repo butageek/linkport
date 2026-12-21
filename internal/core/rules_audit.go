@@ -53,8 +53,15 @@ type actionKey struct {
 var schemePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 
 func normalizedMatcherKey(rule Rule) matcherKey {
+	hostGlob := strings.ToLower(rule.HostGlob)
+	// "*." is an alias only when the remainder has no glob wildcards
+	// (see HostPatternMatches); "*.foo-*.com" matches different hosts
+	// than "foo-*.com" and must not be grouped with it.
+	if base := strings.TrimPrefix(hostGlob, "*."); !strings.ContainsAny(base, "*?[") {
+		hostGlob = base
+	}
 	return matcherKey{
-		hostGlob:    strings.TrimPrefix(strings.ToLower(rule.HostGlob), "*."),
+		hostGlob:    hostGlob,
 		urlContains: strings.ToLower(rule.URLContains),
 		urlRegex:    rule.URLRegex,
 		scheme:      strings.ToLower(rule.Scheme),
@@ -99,7 +106,7 @@ func ruleProblems(cfg Config, rule Rule) []string {
 	if rule.HostGlob != "" {
 		if !doublestar.ValidatePattern(rule.HostGlob) {
 			problems = append(problems, fmt.Sprintf("invalid host_glob %q", rule.HostGlob))
-		} else if strings.ContainsAny(rule.HostGlob, "/ \t\r\n") || strings.HasPrefix(rule.HostGlob, ".") {
+		} else if rule.HostGlob == "*." || strings.ContainsAny(rule.HostGlob, "/ \t\r\n") || strings.HasPrefix(rule.HostGlob, ".") {
 			problems = append(problems, fmt.Sprintf("host_glob %q cannot match a hostname", rule.HostGlob))
 		}
 	}

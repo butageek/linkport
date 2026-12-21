@@ -63,6 +63,49 @@ func TestAuditRulesNormalizesDuplicates(t *testing.T) {
 	}
 }
 
+func TestAuditRulesStarDotIsDeadNotCatchAllDuplicate(t *testing.T) {
+	cfg := testCfg([]Rule{
+		{Name: "catchall", Enabled: true, HostGlob: "", Target: "ff"},
+		{Name: "star-dot", Enabled: true, HostGlob: "*.", Target: "ff"},
+	}, "")
+	report := AuditRules(cfg)
+	if len(report.Dead) != 1 || report.Dead[0].Name != "star-dot" {
+		t.Fatalf("expected star-dot dead, got %+v", report)
+	}
+	if !hasReason(report.Dead[0], `host_glob "*." cannot match a hostname`) {
+		t.Fatalf("star-dot reasons = %v", report.Dead[0].Reasons)
+	}
+	if len(report.Duplicates) != 0 || len(report.Conflicts) != 0 {
+		t.Fatalf("star-dot must not collide with catch-all: %+v", report)
+	}
+}
+
+func TestAuditRulesWildcardBaseNotDuplicateOrConflict(t *testing.T) {
+	// "*." is only an alias when the remainder has no wildcards (see
+	// HostPatternMatches): foo-*.com and *.foo-*.com match different hosts.
+	same := testCfg([]Rule{
+		{Name: "a", Enabled: true, HostGlob: "foo-*.com", Target: "ff"},
+		{Name: "b", Enabled: true, HostGlob: "*.foo-*.com", Target: "ff"},
+	}, "")
+	report := AuditRules(same)
+	if len(report.Duplicates) != 0 || len(report.Conflicts) != 0 || len(report.Dead) != 0 {
+		t.Fatalf("wildcard-base rules must not group (same target): %+v", report)
+	}
+	diff := testCfg([]Rule{
+		{Name: "a", Enabled: true, HostGlob: "foo-*.com", Target: "ff"},
+		{Name: "b", Enabled: true, HostGlob: "*.foo-*.com", Target: "chrome"},
+	}, "")
+	report = AuditRules(diff)
+	if len(report.Duplicates) != 0 || len(report.Conflicts) != 0 || len(report.Dead) != 0 {
+		t.Fatalf("wildcard-base rules must not group (diff target): %+v", report)
+	}
+	// Sanity: matching semantics really differ — *.foo-*.com also matches
+	// subdomains of foo-*.com hosts, foo-*.com does not.
+	if !HostPatternMatches("*.foo-*.com", "a.foo-1.com") || HostPatternMatches("foo-*.com", "a.foo-1.com") {
+		t.Fatal("expected foo-*.com and *.foo-*.com to match different hosts")
+	}
+}
+
 func TestAuditRulesIgnoresIncognitoForBlockAndResolve(t *testing.T) {
 	cfg := testCfg([]Rule{
 		{Name: "block-a", Enabled: true, HostGlob: "tracker.example", Target: TargetBlock, Incognito: true},

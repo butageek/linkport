@@ -188,18 +188,24 @@ export default function RulesPage() {
     }
     for (const r of audit.dead) refs.set(r.index, r);
 
-    const stale = remove.some((i) => {
-      const ref = refs.get(i);
-      const rule = config.rules[i];
-      return (
-        !ref ||
-        !rule ||
-        !rule.enabled ||
-        rule.name !== ref.name ||
-        rule.target !== ref.target ||
-        rule.incognito !== ref.incognito
-      );
-    });
+    // Validate EVERY ref — kept rules (duplicate keep / conflict winner)
+    // as well as removals — against the live config: an edit or disable
+    // since the scan invalidates the findings, matchers included.
+    const matchersEqual = (a: string[], b: string[]) =>
+      a.length === b.length && a.every((m, i) => m === b[i]);
+    const stale =
+      remove.some((i) => !refs.has(i)) ||
+      [...refs.entries()].some(([i, ref]) => {
+        const rule = config.rules[i];
+        return (
+          !rule ||
+          !rule.enabled ||
+          rule.name !== ref.name ||
+          rule.target !== ref.target ||
+          rule.incognito !== ref.incognito ||
+          !matchersEqual(matcherSummary(rule), ref.matchers)
+        );
+      });
     if (stale) {
       setAuditError(
         "Rules changed since the scan. Re-scan to review before applying.",
